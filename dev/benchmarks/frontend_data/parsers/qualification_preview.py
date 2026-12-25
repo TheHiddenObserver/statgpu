@@ -431,13 +431,16 @@ def _alias_dispositions(records, observations):
 
         for raw in rows:
             timing_key = raw.get("timing_key", str(raw.get("raw_pointer", "")).rsplit("/", 1)[-1])
-            if type(raw.get("sample_count")) is not int or raw["sample_count"] < 1 or not _positive(raw.get("summary_seconds")):
+            has_sample_count = type(raw.get("sample_count")) is int and raw["sample_count"] >= 1
+            if not has_sample_count and not isinstance(raw.get("raw_value"), list):
                 continue
             allowed_aliases = generic_aliases.get(timing_key, set())
             matched_summaries = [
                 (summary, summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1]))
                 for summary in rows
-                if "sample_count" not in summary
+                if summary is not raw
+                and "sample_count" not in summary
+                and not isinstance(summary.get("raw_value"), list)
                 and summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1]) in allowed_aliases
             ]
             if not matched_summaries:

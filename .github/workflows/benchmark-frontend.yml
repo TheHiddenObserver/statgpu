@@ -17,6 +17,7 @@ on:
       - 'dev/tests/test_panel_stage_b_frontend_source.py'
       - 'dev/tests/test_panel_stage_b_applicable_hausman_parser.py'
       - 'dev/tests/test_panel_stage_c_frontend_source.py'
+      - 'dev/tests/test_qualification_preview_frontend.py'
       - 'dev/tests/fixtures/benchmark_frontend/**'
       - 'frontend/**'
       - 'docs/assets/benchmarks/**'
@@ -37,6 +38,7 @@ on:
       - 'dev/tests/test_panel_stage_b_frontend_source.py'
       - 'dev/tests/test_panel_stage_b_applicable_hausman_parser.py'
       - 'dev/tests/test_panel_stage_c_frontend_source.py'
+      - 'dev/tests/test_qualification_preview_frontend.py'
       - 'dev/tests/fixtures/benchmark_frontend/**'
       - 'frontend/**'
       - 'docs/assets/benchmarks/**'
@@ -49,7 +51,6 @@ concurrency:
 
 jobs:
   python-data:
-    # setup-python publishes Linux builds for Python 3.9 on Ubuntu 24.04.
     runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
     strategy:
       matrix:
@@ -74,7 +75,8 @@ jobs:
             dev/tests/test_frontend_domain_coverage.py \
             dev/tests/test_panel_stage_b_frontend_source.py \
             dev/tests/test_panel_stage_b_applicable_hausman_parser.py \
-            dev/tests/test_panel_stage_c_frontend_source.py -v
+            dev/tests/test_panel_stage_c_frontend_source.py \
+            dev/tests/test_qualification_preview_frontend.py -v
       - name: Validate generator output
         run: python dev/benchmarks/generate_benchmark_data.py --check --strict-sources
 

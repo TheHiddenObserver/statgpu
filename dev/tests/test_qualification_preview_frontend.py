@@ -1170,6 +1170,10 @@ def test_legacy_native_timing_without_raw_hash_keeps_job_qualified_provenance(tm
     ("conflicting", "CONFLICTING_RAW_TIMING"),
     ("duplicate", "DUPLICATE_RAW_TIMING"),
     ("unqualified", "CORRECTNESS_OR_EVIDENCE_NOT_QUALIFIED"),
+    ("nonpositive-zero", "NO_POSITIVE_REPRESENTABLE_TIMING"),
+    ("nonpositive-negative", "NO_POSITIVE_REPRESENTABLE_TIMING"),
+    ("nonpositive-none", "NO_POSITIVE_REPRESENTABLE_TIMING"),
+    ("missing-sample-count", "NATIVE_TIMING_MISMATCH"),
 ])
 def test_unqualified_generic_raw_withholds_dependent_summaries_without_claiming_retention(tmp_path, case, raw_code):
     from dev.benchmarks.generate_benchmark_data import generate
@@ -1213,6 +1217,14 @@ def test_unqualified_generic_raw_withholds_dependent_summaries_without_claiming_
         records.append(dup)
     elif case == "unqualified":
         raw.update(validation_status="failed", evidence_errors=["nonconverged"])
+    elif case == "nonpositive-zero":
+        raw["summary_seconds"] = 0
+    elif case == "nonpositive-negative":
+        raw["summary_seconds"] = -1
+    elif case == "nonpositive-none":
+        raw["summary_seconds"] = None
+    elif case == "missing-sample-count":
+        raw.pop("sample_count")
     doc["records"] = records
     path = save(tmp_path / "preview.json", doc)
     bundle = build_bundle(path)
