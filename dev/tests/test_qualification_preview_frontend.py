@@ -1161,3 +1161,145 @@ def test_legacy_native_timing_without_raw_hash_keeps_job_qualified_provenance(tm
     assert row["comparison_id"] == "diagnostic:different-job"
     assert row["metrics"]["operation_timing"]["duration_ms"] == 250
     assert {issue["code"] for issue in bundle["parse_report"]["issues"]} == {"DUPLICATE_RAW_TIMING"}
+
+
+@pytest.mark.parametrize("case,raw_code", [
+    ("mismatch-same-summary", "NATIVE_TIMING_MISMATCH"),
+    ("mismatch-true-median", "NATIVE_TIMING_MISMATCH"),
+    ("bogus-unit-mean", "NATIVE_TIMING_MISMATCH"),
+    ("conflicting", "CONFLICTING_RAW_TIMING"),
+    ("duplicate", "DUPLICATE_RAW_TIMING"),
+    ("unqualified", "CORRECTNESS_OR_EVIDENCE_NOT_QUALIFIED"),
+])
+def test_unqualified_generic_raw_withholds_dependent_summaries_without_claiming_retention(tmp_path, case, raw_code):
+    from dev.benchmarks.generate_benchmark_data import generate
+
+    doc = preview()
+    raw = doc["records"][0]
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.3],
+        summary_seconds=0.2,
+    )
+    summary = copy.deepcopy(raw)
+    summary.pop("sample_count")
+    summary.update(
+        record_id="gen-summary",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.2,
+        summary_seconds=0.2,
+    )
+    records = [raw, summary]
+    if case == "mismatch-same-summary":
+        raw["summary_seconds"] = 0.5
+        summary.update(raw_value=0.5, summary_seconds=0.5)
+    elif case == "mismatch-true-median":
+        raw["summary_seconds"] = 0.5
+    elif case == "bogus-unit-mean":
+        raw["unit"] = "microseconds"
+        summary.update(raw_pointer="/results/0/mean_seconds", timing_key="mean_seconds")
+    elif case == "conflicting":
+        conflict = copy.deepcopy(raw)
+        conflict.update(record_id="gen-raw-conflict", job_id="job-2", raw_value=[0.4, 0.5, 0.6], summary_seconds=0.5)
+        records.append(conflict)
+    elif case == "duplicate":
+        dup = copy.deepcopy(raw)
+        dup["record_id"] = "gen-raw-dup"
+        records.append(dup)
+    elif case == "unqualified":
+        raw.update(validation_status="failed", evidence_errors=["nonconverged"])
+    doc["records"] = records
+    path = save(tmp_path / "preview.json", doc)
+    bundle = build_bundle(path)
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-raw"] == raw_code
+    assert issues["gen-summary"] == "UNQUALIFIED_TIMING_ALIAS_SOURCE"
+    manifest = build_external_manifest(path, bundle, "2026-10-25")
+    data, _, _ = generate(tmp_path, deterministic=True, manifest=manifest, strict_sources=True)
+    assert data["runs"] == []
+
+
+@pytest.mark.parametrize("summary_order", [("mean", "median"), ("median", "mean")])
+def test_inconsistent_generic_summary_withholds_sibling_summary_regardless_of_order(tmp_path, summary_order):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.9],
+        summary_seconds=0.2,
+    )
+    mean_row = copy.deepcopy(raw)
+    mean_row.pop("sample_count")
+    mean_row.update(
+        record_id="gen-mean",
+        raw_pointer="/results/0/mean_seconds",
+        timing_key="mean_seconds",
+        raw_value=0.4,
+        summary_seconds=0.4,
+    )
+    bad_median = copy.deepcopy(raw)
+    bad_median.pop("sample_count")
+    bad_median.update(
+        record_id="gen-bad-median",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.8,
+        summary_seconds=0.8,
+    )
+    by_name = {"mean": mean_row, "median": bad_median}
+    doc["records"] = [raw, by_name[summary_order[0]], by_name[summary_order[1]]]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-raw"] == "INCONSISTENT_TIMING_ALIASES"
+    assert issues["gen-bad-median"] == "INCONSISTENT_TIMING_ALIASES"
+    assert issues["gen-mean"] == "UNQUALIFIED_TIMING_ALIAS_SOURCE"
+
+
+@pytest.mark.parametrize("keep_sample_row", [False, True])
+@pytest.mark.parametrize("corrupt_kind", ["failed-status", "bogus-unit", "both"])
+def test_cv_alias_rejects_unqualified_or_invalid_unit_repeat(tmp_path, keep_sample_row, corrupt_kind):
+    doc = cv_preview(phase=False)
+    records = doc["records"] if keep_sample_row else [r for r in doc["records"] if not r["raw_pointer"].endswith("/raw_seconds")]
+    for row in records:
+        if row["raw_pointer"].endswith("/repeat_samples/0/total_fit_ms"):
+            if corrupt_kind in ("failed-status", "both"):
+                row.update(validation_status="failed", correctness_status="failed", evidence_errors=["nonconverged"])
+            if corrupt_kind in ("bogus-unit", "both"):
+                row.update(unit="bogus_unit", raw_value=row["summary_seconds"])
+    doc["records"] = records
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    canonical_id = "raw-sample-record" if keep_sample_row else "median"
+    assert issues[canonical_id] == "INCONSISTENT_TIMING_ALIASES"
+    expected_repeat0 = "CORRECTNESS_OR_EVIDENCE_NOT_QUALIFIED" if corrupt_kind in ("failed-status", "both") else "INCONSISTENT_TIMING_ALIASES"
+    assert issues["repeat-0"] == expected_repeat0
+
+
+def test_identity_fallback_trims_whitespace_model_names(tmp_path):
+    doc = preview()
+    blank = copy.deepcopy(doc["records"][0])
+    blank["record_id"] = "blank-model"
+    blank["context"] = {"backend": "numpy", "n_samples": 10, "n_features": 2, "problem": {"parameters": {"model": "   "}}}
+    fallback = copy.deepcopy(blank)
+    fallback["record_id"] = "fallback-api"
+    fallback["raw_pointer"] = "/results/1/timing/raw_seconds"
+    fallback["context"]["benchmark"] = {"public_api": "Ridge"}
+    doc["records"] = [blank, fallback]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    row, = bundle["benchmark_data"]["runs"]
+    assert row["model_id"] == "model-families:Ridge"
+    issue, = bundle["parse_report"]["issues"]
+    assert issue["code"] == "UNRESOLVED_CASE_IDENTITY"
+    assert issue["message"].startswith("blank-model:")

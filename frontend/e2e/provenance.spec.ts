@@ -74,4 +74,7 @@ test('source provenance preserves raw producer identity, pointers, hashes and ad
   expect(details['External adapter']).toBe('sklearn-scoped-cv-v2');
   const missing = run(); delete missing.evidence; delete missing.parameters;
   expect(Object.fromEntries(sourceProvenance(missing))['Raw producer commit (not renderer)']).toBe('Not recorded');
+  const blank = run(1, [1]);
+  blank.evidence!.source_commit = '   ';
+  expect(Object.fromEntries(sourceProvenance(blank))['Raw producer commit (not renderer)']).toBe('Not recorded');
 });

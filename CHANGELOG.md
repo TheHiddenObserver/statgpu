@@ -2,6 +2,13 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — diagnostic benchmark display & provenance (PR #260)
+
+- Completed explicit `sklearn` scoped-CV timing adapter with strict ingress, dimension, lineage, and optional runtime-version validation.
+- Added host CPU thread limit filtering (including `cpu_threads_observed_torch`) and expandable raw source provenance in the benchmark dashboard overview table.
+- Hardened native and external timing alias validation to withhold conflicting, duplicate, mismatched, or unqualified alias sources without aborting valid neighboring records.
+- Pinned Python 3.9 GitHub Actions checks in `benchmark-frontend.yml` and `test.yml` to `ubuntu-24.04`.
+
 ## Unreleased — local benchmark-data integration (2026-10-25)
 
 - Bound diagnostic rows to their exact registered source and rejected ambiguous duplicate source paths/IDs (PR #259).

@@ -191,12 +191,16 @@ def _identity(record):
                   context.get("model_id"), nested.get("model_id"), nested.get("model_name"),
                   context.get("model"), context.get("operation"))
     case = next((item for item in candidates if isinstance(item, str) and item.strip()), None)
-    if not isinstance(case, str):
+    if case is None:
         parameters = problem.get("parameters", {})
-        case = parameters.get("model") if isinstance(parameters, dict) else None
-    if not isinstance(case, str) and isinstance(context.get("benchmark"), dict):
-        case = context["benchmark"].get("public_api")
-    if not isinstance(case, str) or not case: return None, "UNRESOLVED_CASE_IDENTITY"
+        candidate = parameters.get("model") if isinstance(parameters, dict) else None
+        if isinstance(candidate, str) and candidate.strip():
+            case = candidate
+    if case is None and isinstance(context.get("benchmark"), dict):
+        candidate = context["benchmark"].get("public_api")
+        if isinstance(candidate, str) and candidate.strip():
+            case = candidate
+    if case is None: return None, "UNRESOLVED_CASE_IDENTITY"
     return {"n": n, "p": p, "backend": backend, "case": case, "classification": classification,
             **({"framework": "sklearn"} if external else {})}, None
 
@@ -385,10 +389,13 @@ def _alias_dispositions(records, observations):
                 continue
             if sample_rows:
                 samples = canonical_row.get("raw_value")
-                if not isinstance(samples, list) or not samples or not all(_positive(value) for value in samples):
+                unit = canonical_row.get("unit")
+                if (not isinstance(samples, list) or not samples
+                        or unit not in ("seconds", "milliseconds")
+                        or not all(_positive(value) for value in samples)):
                     mark(rows, "UNVERIFIABLE_TIMING_ALIASES")
                     continue
-                factor = 1000 if canonical_row.get("unit") == "milliseconds" else 1
+                factor = 1000 if unit == "milliseconds" else 1
                 samples = [value / factor for value in samples]
                 valid = canonical_row.get("sample_count") == len(samples)
                 valid = valid and _same_timing(canonical_row["summary_seconds"], statistics.median(samples))
@@ -406,12 +413,16 @@ def _alias_dispositions(records, observations):
                 # repeat-only groups without a canonical aggregate were blocked above.
                 continue
             valid = valid and all(_same_timing(row.get("summary_seconds"), statistics.median(samples)) for row in summaries)
-            valid = valid and all(_same_timing(row.get("summary_seconds"),
-                row["raw_value"] / (1000 if row.get("unit") == "milliseconds" else 1))
+            valid = valid and all(
+                not _display_reason(row)
+                and row.get("unit") in ("seconds", "milliseconds")
+                and _positive(row.get("raw_value"))
+                and _same_timing(
+                    row.get("summary_seconds"),
+                    row["raw_value"] / (1000 if row["unit"] == "milliseconds" else 1),
+                )
                 for row in rows if row is not canonical_row or not sample_rows
-                if _positive(row.get("raw_value")))
-            valid = valid and all(_positive(row.get("raw_value")) for row in rows
-                                 if row is not canonical_row or not sample_rows)
+            )
             if not valid:
                 mark(rows, "INCONSISTENT_TIMING_ALIASES")
             else:
@@ -422,21 +433,48 @@ def _alias_dispositions(records, observations):
             timing_key = raw.get("timing_key", str(raw.get("raw_pointer", "")).rsplit("/", 1)[-1])
             if type(raw.get("sample_count")) is not int or raw["sample_count"] < 1 or not _positive(raw.get("summary_seconds")):
                 continue
-            for summary in rows:
-                key = summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1])
-                if "sample_count" in summary or key not in generic_aliases.get(timing_key, set()):
-                    continue
+            allowed_aliases = generic_aliases.get(timing_key, set())
+            matched_summaries = [
+                (summary, summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1]))
+                for summary in rows
+                if "sample_count" not in summary
+                and summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1]) in allowed_aliases
+            ]
+            if not matched_summaries:
+                continue
+            _, raw_identity_reason = _identity(raw)
+            if (raw["record_id"] in reasons
+                    or _display_reason(raw) is not None
+                    or raw_identity_reason is not None):
+                for summary, _ in matched_summaries:
+                    reasons.setdefault(summary["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
+                continue
+            consistent, inconsistent, unverifiable = [], [], []
+            for summary, key in matched_summaries:
                 expected = raw["summary_seconds"]
                 if "mean" in key:
                     values = raw.get("raw_value")
-                    if not isinstance(values, list) or not values or not all(_positive(value) for value in values):
-                        reasons[summary["record_id"]] = "UNVERIFIABLE_TIMING_ALIASES"
+                    unit = raw.get("unit")
+                    if (not isinstance(values, list) or not values
+                            or unit not in ("seconds", "milliseconds")
+                            or not all(_positive(value) for value in values)):
+                        unverifiable.append(summary)
                         continue
-                    expected = statistics.mean(values) / (1000 if raw.get("unit") == "milliseconds" else 1)
+                    factor = 1000 if unit == "milliseconds" else 1
+                    expected = statistics.mean(value / factor for value in values)
                 if _same_timing(summary.get("summary_seconds"), expected):
-                    reasons.setdefault(summary["record_id"], "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES")
+                    consistent.append(summary)
                 else:
-                    mark([raw, summary], "INCONSISTENT_TIMING_ALIASES")
+                    inconsistent.append(summary)
+            if inconsistent:
+                mark([raw, *inconsistent], "INCONSISTENT_TIMING_ALIASES")
+                for summary in (*consistent, *unverifiable):
+                    reasons.setdefault(summary["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
+            else:
+                for summary in unverifiable:
+                    reasons.setdefault(summary["record_id"], "UNVERIFIABLE_TIMING_ALIASES")
+                for summary in consistent:
+                    reasons.setdefault(summary["record_id"], "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES")
     return reasons
 
 

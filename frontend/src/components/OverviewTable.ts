@@ -189,7 +189,8 @@ export function renderOverviewTable(
       if (col.key === 'source') {
         td.classList.add('source-provenance');
         td.appendChild(h('div', {}, `${r.source.file} · ${r.source.source_id}`));
-        td.appendChild(h('div', {}, `Run ${r.run_id} · raw commit ${r.evidence?.source_commit?.slice(0, 12) ?? 'not recorded'}`));
+        const rawCommit = r.evidence?.source_commit?.trim();
+        td.appendChild(h('div', {}, `Run ${r.run_id} · raw commit ${rawCommit ? rawCommit.slice(0, 12) : 'not recorded'}`));
         if (r.parameters?.external_adapter) td.appendChild(h('div', {}, `Adapter: ${r.parameters.external_adapter}`));
         const details = h('details');
         details.appendChild(h('summary', {}, 'Full source / raw provenance'));

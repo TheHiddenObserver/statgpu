@@ -67,7 +67,8 @@ An operation run carries `evidence` with:
 - effective `performance_eligible` and `canonical_dashboard_ready` booleans;
 - separate `machine_verified_exclusivity` boolean and optional operator statement;
 - optional unchanged `raw_performance_eligible`, distinct from effective eligibility;
-- raw JSON pointer, source commit, optional source fingerprint and CPU-thread details;
+- raw JSON pointer, source commit, optional source fingerprint and CPU-thread details
+  (`cpu_threads_requested`, `cpu_threads_observed`, and optional `cpu_threads_observed_torch`);
 - optional evidence-error strings.
 
 An operator statement must not change machine exclusivity or effective performance

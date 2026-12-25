@@ -27,7 +27,9 @@ export function cpuThreadClass(run: Run): Exclude<CpuThreadFilter, 'all'> {
   return limits[0] === 1 ? 'single' : 'multi';
 }
 export function provenanceValue(value: unknown): string {
-  return value == null ? 'Not recorded' : typeof value === 'string' ? value : JSON.stringify(value);
+  if (value == null) return 'Not recorded';
+  if (typeof value === 'string') return value.trim() ? value : 'Not recorded';
+  return JSON.stringify(value);
 }
 export function cpuThreadLabel(run: Run): string {
   const evidence = run.evidence;

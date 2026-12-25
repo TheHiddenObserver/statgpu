@@ -133,6 +133,11 @@ same artifact hash and JSON pointer. Repeated timing records at the same pointer
 within a job are also withheld. Matching observations from distinct jobs retain
 their provenance. When a clean-fit CV sample record is withheld for a conflict
 or duplicate pointer, its dependent median and repeat rows are withheld too.
+The same rule applies to generic raw/summary alias pairs: an unqualified,
+conflicting, duplicate or mismatched raw sample record withholds its dependent
+summary aliases with `UNQUALIFIED_TIMING_ALIAS_SOURCE` instead of claiming that
+raw samples were retained, and CV alias validation rejects unqualified repeat
+rows or unsupported timing units.
 StatGPU timing records with raw values must match the reported scalar or sample
 median after unit conversion. Sample vectors must match the recorded count.
 Standalone mismatches are reported as `NATIVE_TIMING_MISMATCH`. Legacy summaries
