@@ -26,6 +26,9 @@ const data: BenchmarkData = {
     { ...run, run_id: 'torch-conflicting-run', backend: 'torch', evidence: {
       ...run.evidence!, cpu_threads_observed_torch: [4, 4],
     } },
+    { ...run, run_id: 'multi-scale-run', scale: { scale_key: 'n100_p2', n_samples: 100, n_features: 2, label: '100×2' }, evidence: {
+      ...run.evidence!, cpu_threads_requested: 4, cpu_threads_observed: [4, 4],
+    } },
   ],
 };
 
@@ -37,14 +40,30 @@ test('thread selector and expandable raw provenance survive repeated filters wit
   const threads = page.getByRole('combobox', { name: 'Host CPU thread limits' });
   await expect(threads).toHaveValue('all');
   // Inspect the native option state: label retargeting can check the enclosing select.
-  await expect(threads.locator('option[value="multi"]')).toHaveJSProperty('disabled', true);
+  await expect(threads.locator('option[value="unknown"]')).toHaveJSProperty('disabled', true);
+  await expect(threads.locator('option[value="multi"]')).toHaveJSProperty('disabled', false);
   await expect(threads.locator('option[value="single"]')).toHaveJSProperty('disabled', false);
   await threads.selectOption('conflicting');
   await expect(page.locator('.overview-table-title')).toHaveText('Showing 1 of 1 runs');
   await expect(page.locator('td').filter({ hasText: 'Torch observed [4,4]' })).toContainText('Mixed / conflicting limits');
   await threads.selectOption('single');
+  await expect(page.locator('.scale-chip[data-scale-key="n100_p2"]')).toBeVisible();
+  await page.locator('.scale-chip[data-scale-key="n100_p2"]').click();
+  await expect(threads).toHaveValue('all');
+  await expect(page.locator('.overview-table-title')).toHaveText('Showing 1 of 1 runs');
+  await page.locator('.scale-chip[data-scale-key="n100_p2"]').click();
+  await threads.selectOption('single');
   await page.getByRole('checkbox', { name: 'sklearn', exact: true }).check();
   await expect(page.locator('.overview-table-title')).toHaveText('Showing 2 of 2 runs');
+  await threads.selectOption('conflicting');
+  const sklearnCheckbox = page.getByRole('checkbox', { name: 'sklearn', exact: true });
+  await expect(sklearnCheckbox).toBeVisible();
+  await expect(sklearnCheckbox).toBeChecked();
+  await expect(threads.locator('option[value="single"]')).toContainText('(2)');
+  await sklearnCheckbox.uncheck();
+  await expect(threads.locator('option[value="single"]')).toContainText('(1)');
+  await sklearnCheckbox.check();
+  await threads.selectOption('single');
   await page.getByRole('radio', { name: 'cupy', exact: true }).check();
   await expect(page.locator('.overview-table-title')).toHaveText('Showing 1 of 1 runs');
   await page.getByRole('radio', { name: 'All', exact: true }).check();

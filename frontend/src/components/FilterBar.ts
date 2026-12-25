@@ -280,10 +280,11 @@ export function renderFilterBar(
     }
   }
 
-  // Scale chips — derive from data filtered by everything EXCEPT scale. Render
-  // every available scale: silently slicing the list makes valid benchmark
-  // cases impossible to select in broad category views.
-  const scaleOptionRuns = filterRuns(allRuns, state, { ignoreScale: true });
+  // Scale chips — derive from data filtered by everything EXCEPT scale and
+  // downstream CPU thread limits (selecting a scale resets Host CPU limits).
+  // Render every available scale: silently slicing the list makes valid
+  // benchmark cases impossible to select in broad category views.
+  const scaleOptionRuns = filterRuns(allRuns, state, { ignoreScale: true, ignoreCpuThreads: true });
   const scaleKeys = getUniqueScaleKeys(scaleOptionRuns);
   if (scaleKeys.length > 0) {
     bar.appendChild(h('span', { class: 'filter-label' }, 'Scale:'));
@@ -331,8 +332,10 @@ export function renderFilterBar(
     bar.appendChild(radio);
   }
 
-  // External frameworks (context-aware: only those with runs in current filter context)
-  const extAvailableRuns = filterRuns(allRuns, state, { ignoreExternal: true });
+  // External frameworks (context-aware: only those with runs in current filter
+  // context, ignoring downstream CPU thread limits so active checkboxes stay
+  // visible and toggleable across CPU thread filter changes).
+  const extAvailableRuns = filterRuns(allRuns, state, { ignoreExternal: true, ignoreCpuThreads: true });
   const extAvailable = new Set(
     extAvailableRuns.filter((r) => r.framework !== 'statgpu').map((r) => r.framework),
   );

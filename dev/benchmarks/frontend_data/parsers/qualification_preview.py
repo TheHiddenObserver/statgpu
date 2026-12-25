@@ -268,7 +268,8 @@ def _native_timing_matches(record):
     factor = 1000 if unit == "milliseconds" else 1
     raw = record["raw_value"]
     if isinstance(raw, list):
-        if not raw or record.get("sample_count") != len(raw) or not all(_positive(value) for value in raw):
+        count = record.get("sample_count")
+        if not raw or type(count) is not int or count != len(raw) or not all(_positive(value) for value in raw):
             return False
         duration = statistics.median(value / factor for value in raw)
     elif _positive(raw):
@@ -278,6 +279,26 @@ def _native_timing_matches(record):
     return _same_timing(record["summary_seconds"], duration)
 
 
+def _timing_key(record):
+    key = record.get("timing_key")
+    if isinstance(key, str) and key.strip():
+        return key
+    return str(record.get("raw_pointer", "")).rsplit("/", 1)[-1]
+
+
+def _artifact_key(record):
+    sha = record.get("raw_sha256")
+    return sha if isinstance(sha, str) else None, record["raw_pointer"]
+
+
+def _valid_alias_routing(record, observation):
+    pointer = record.get("raw_pointer")
+    return (all(isinstance(record.get(key), str) and record[key].strip()
+                for key in ("job_id", "campaign_id", "raw_path"))
+            and isinstance(pointer, str) and pointer.startswith("/")
+            and (observation is not None or isinstance(record.get("row_pointer"), str)))
+
+
 def _external_repeat_values(record, observation):
     parent, key, _, _ = observation
     run_index = int(parent.rsplit("/", 1)[1])
@@ -285,9 +306,10 @@ def _external_repeat_values(record, observation):
     return [sample[key] for sample in samples]
 
 
-def _alias_dispositions(records, observations):
+def _alias_dispositions(records, observations, invalid_metadata=None):
     """Validate aliases before suppressing display duplicates; keep all raw rows."""
-    reasons, groups = {}, {}
+    invalid_metadata = invalid_metadata or {}
+    reasons, groups = dict(invalid_metadata), {}
     timings_by_artifact = {}
     timings_by_job = {}
     generic_aliases = {"raw_seconds": {"median_seconds", "mean_seconds", "seconds"},
@@ -297,16 +319,17 @@ def _alias_dispositions(records, observations):
                        "times_ms": {"time_ms", "time_ms_mean"},
                        "fit_ms_all": {"fit_ms", "fit_ms_mean"}}
     for record in records:
-        cv = observations[record["record_id"]]
+        rid = record["record_id"]
+        cv = observations[rid]
         identity, identity_reason = _identity(record)
-        if identity is not None and not _display_reason(record):
+        if rid not in reasons and identity is not None and not _display_reason(record):
             external = identity.get("framework") == "sklearn"
             if not external and not _native_timing_matches(record):
-                reasons[record["record_id"]] = "NATIVE_TIMING_MISMATCH"
-            elif ((not cv or cv[2] != "repeat")
+                reasons[rid] = "NATIVE_TIMING_MISMATCH"
+            elif ((not external or not cv or cv[2] != "repeat")
                   and _positive(duration := _duration_ms(record, external=external))):
                 artifact_hash = record.get("raw_sha256")
-                if artifact_hash and re.fullmatch(r"[0-9a-f]{64}", artifact_hash):
+                if isinstance(artifact_hash, str) and re.fullmatch(r"[0-9a-f]{64}", artifact_hash):
                     origin = artifact_hash, record["raw_pointer"]
                     timings_by_artifact.setdefault(origin, []).append((record, duration))
                 job_pointer = record["campaign_id"], record["job_id"], record["raw_pointer"]
@@ -328,10 +351,32 @@ def _alias_dispositions(records, observations):
             _external_repeat_values(row, observations[row["record_id"]])
             for row, _ in timings if row["context"].get("framework") == "sklearn"
         ]
-        if (any(duration != timings[0][1] for _, duration in timings[1:])
+        frameworks = {
+            "sklearn" if row["context"].get("framework") == "sklearn" else "statgpu"
+            for row, _ in timings
+        }
+        if (len(frameworks) > 1
+                or any(duration != timings[0][1] for _, duration in timings[1:])
                 or any(value != raw_values[0] for value in raw_values[1:])
                 or any(samples != external_samples[0] for samples in external_samples[1:])):
             mark([row for row, _ in timings], "CONFLICTING_RAW_TIMING")
+
+    # Verified sklearn summaries own all timing and repeat pointers under their
+    # run object within the same immutable artifact hash.
+    for (artifact_hash, _), timings in timings_by_artifact.items():
+        for row, _ in timings:
+            if row["context"].get("framework") != "sklearn":
+                continue
+            parent = observations[row["record_id"]][0] + "/"
+            colliding = [
+                other
+                for (other_hash, other_ptr), other_timings in timings_by_artifact.items()
+                if other_hash == artifact_hash and other_ptr.startswith(parent)
+                for other, _ in other_timings
+                if other["context"].get("framework") != "sklearn"
+            ]
+            if colliding:
+                mark([row, *colliding], "CONFLICTING_RAW_TIMING")
 
     # Separate jobs can retain matching observations from the same artifact.
     # Each job owns at most one display observation at a given raw pointer.
@@ -343,13 +388,23 @@ def _alias_dispositions(records, observations):
     for entries in groups.values():
         # A malformed copy cannot disqualify a verified observation at the
         # same pointer. An unreplaced source still blocks dependent aliases.
-        verified_sources = {
-            (row.get("raw_sha256"), row["raw_pointer"]) for row, _ in entries
+        verified_raw_sources = {
+            _artifact_key(row) for row, _ in entries
             if row["record_id"] not in reasons and "raw_value" in row and not _display_reason(row)
         }
-        entries = [(row, cv) for row, cv in entries
-                   if reasons.get(row["record_id"]) != "NATIVE_TIMING_MISMATCH"
-                   or (row.get("raw_sha256"), row["raw_pointer"]) not in verified_sources]
+        verified_pointers = {
+            row["raw_pointer"] for row, _ in entries
+            if row["record_id"] not in reasons and not _display_reason(row)
+        }
+        entries = [
+            (row, cv) for row, cv in entries
+            if not (
+                (reasons.get(row["record_id"]) == "NATIVE_TIMING_MISMATCH"
+                 and _artifact_key(row) in verified_raw_sources)
+                or (row["record_id"] in invalid_metadata
+                    and row["raw_pointer"] in verified_pointers)
+            )
+        ]
         rows = [row for row, _ in entries]
         if entries[0][1]:
             sample_rows = [row for row, cv in entries if cv[2] == "samples"]
@@ -363,25 +418,33 @@ def _alias_dispositions(records, observations):
                     reasons.setdefault(row["record_id"], "INCONSISTENT_TIMING_ALIASES")
                 continue
             canonical_row = sample_rows[0] if sample_rows else summaries[0] if summaries else None
-            if canonical_row is None or not _positive(canonical_row.get("summary_seconds")):
-                mark(rows, "UNVERIFIABLE_TIMING_ALIASES")
+            if canonical_row is None:
+                for row in rows:
+                    reasons.setdefault(row["record_id"], "UNVERIFIABLE_TIMING_ALIASES")
                 continue
             if canonical_row["record_id"] in reasons:
                 for row in rows:
                     reasons.setdefault(row["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
                 continue
+            if (not _positive(canonical_row.get("summary_seconds"))
+                    or not _positive(canonical_row["summary_seconds"] * 1000.0)):
+                for row in rows:
+                    reasons.setdefault(row["record_id"], "UNVERIFIABLE_TIMING_ALIASES")
+                continue
             identity, identity_reason = _identity(canonical_row)
-            if (canonical_row.get("validation_status") != "validated_diagnostic"
-                    or canonical_row.get("correctness_status") not in ("complete", "pass", "passed", "success")
-                    or canonical_row.get("evidence_errors") or identity_reason):
-                mark(rows, "UNQUALIFIED_TIMING_ALIAS_SOURCE")
+            if _display_reason(canonical_row) is not None or identity_reason:
+                for row in rows:
+                    reasons.setdefault(row["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
                 continue
             if external:
                 # The summary already verified its embedded sample vector.
                 # Missing or rejected display aliases cannot invalidate it.
                 samples = _external_repeat_values(canonical_row, observations[canonical_row["record_id"]])
                 for row, index in repeats:
+                    row_samples = _external_repeat_values(row, observations[row["record_id"]])
                     if (row["context"]["repeats"] != len(samples) or index >= len(samples)
+                            or len(row_samples) != len(samples)
+                            or any(not _same_timing(left, right) for left, right in zip(row_samples, samples))
                             or not _same_timing(row["raw_value"], samples[index])):
                         mark([row], "INCONSISTENT_TIMING_ALIASES")
                     else:
@@ -393,7 +456,8 @@ def _alias_dispositions(records, observations):
                 if (not isinstance(samples, list) or not samples
                         or unit not in ("seconds", "milliseconds")
                         or not all(_positive(value) for value in samples)):
-                    mark(rows, "UNVERIFIABLE_TIMING_ALIASES")
+                    for row in rows:
+                        reasons.setdefault(row["record_id"], "UNVERIFIABLE_TIMING_ALIASES")
                     continue
                 factor = 1000 if unit == "milliseconds" else 1
                 samples = [value / factor for value in samples]
@@ -412,9 +476,19 @@ def _alias_dispositions(records, observations):
                 # A standalone scalar summary is still a reported observation;
                 # repeat-only groups without a canonical aggregate were blocked above.
                 continue
-            valid = valid and all(_same_timing(row.get("summary_seconds"), statistics.median(samples)) for row in summaries)
             valid = valid and all(
-                not _display_reason(row)
+                _same_timing(row.get("summary_seconds"), statistics.median(samples))
+                and ("sample_count" not in row
+                     or (type(row["sample_count"]) is int and row["sample_count"] == len(samples)))
+                for row in summaries
+            )
+            valid = valid and all(
+                "sample_count" not in row or (type(row["sample_count"]) is int and row["sample_count"] == 1)
+                for row, _ in repeats
+            )
+            valid = valid and all(
+                row["record_id"] not in reasons
+                and not _display_reason(row)
                 and row.get("unit") in ("seconds", "milliseconds")
                 and _positive(row.get("raw_value"))
                 and _same_timing(
@@ -424,36 +498,49 @@ def _alias_dispositions(records, observations):
                 for row in rows if row is not canonical_row or not sample_rows
             )
             if not valid:
-                mark(rows, "INCONSISTENT_TIMING_ALIASES")
+                for row in rows:
+                    if reasons.get(row["record_id"]) in (None, "NATIVE_TIMING_MISMATCH"):
+                        reasons[row["record_id"]] = "INCONSISTENT_TIMING_ALIASES"
             else:
-                mark([row for row in rows if row is not canonical_row], "ALIAS_OF_RETAINED_OBSERVATIONS")
+                for row in rows:
+                    if row is not canonical_row:
+                        reasons.setdefault(row["record_id"], "ALIAS_OF_RETAINED_OBSERVATIONS")
             continue
 
+        present_keys = {_timing_key(row) for row in rows}
+        pre_generic_reasons = set(reasons)
+        generic_evaluations = []
+        inconsistent_summary_ids = set()
         for raw in rows:
-            timing_key = raw.get("timing_key", str(raw.get("raw_pointer", "")).rsplit("/", 1)[-1])
-            has_sample_count = type(raw.get("sample_count")) is int and raw["sample_count"] >= 1
-            if not has_sample_count and not isinstance(raw.get("raw_value"), list):
+            timing_key = _timing_key(raw)
+            if timing_key not in generic_aliases:
                 continue
-            allowed_aliases = generic_aliases.get(timing_key, set())
+            if any(timing_key in generic_aliases[key] for key in present_keys if key in generic_aliases):
+                continue
+            allowed_aliases = generic_aliases[timing_key]
             matched_summaries = [
-                (summary, summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1]))
+                (summary, _timing_key(summary))
                 for summary in rows
-                if summary is not raw
-                and "sample_count" not in summary
-                and not isinstance(summary.get("raw_value"), list)
-                and summary.get("timing_key", str(summary.get("raw_pointer", "")).rsplit("/", 1)[-1]) in allowed_aliases
+                if summary is not raw and _timing_key(summary) in allowed_aliases
             ]
             if not matched_summaries:
                 continue
             _, raw_identity_reason = _identity(raw)
-            if (raw["record_id"] in reasons
+            if (raw["record_id"] in pre_generic_reasons
                     or _display_reason(raw) is not None
                     or raw_identity_reason is not None):
-                for summary, _ in matched_summaries:
-                    reasons.setdefault(summary["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
+                generic_evaluations.append((raw, "unqualified", matched_summaries, [], [], []))
                 continue
             consistent, inconsistent, unverifiable = [], [], []
             for summary, key in matched_summaries:
+                if (summary["record_id"] in pre_generic_reasons
+                        or _display_reason(summary) is not None
+                        or isinstance(summary.get("raw_value"), list)
+                        or ("sample_count" in summary
+                            and (type(summary["sample_count"]) is not int
+                                 or summary["sample_count"] != raw.get("sample_count")))):
+                    inconsistent.append(summary)
+                    continue
                 expected = raw["summary_seconds"]
                 if "mean" in key:
                     values = raw.get("raw_value")
@@ -470,14 +557,41 @@ def _alias_dispositions(records, observations):
                 else:
                     inconsistent.append(summary)
             if inconsistent:
-                mark([raw, *inconsistent], "INCONSISTENT_TIMING_ALIASES")
-                for summary in (*consistent, *unverifiable):
+                inconsistent_summary_ids.update(summary["record_id"] for summary in inconsistent)
+            generic_evaluations.append((raw, "checked", matched_summaries, consistent, inconsistent, unverifiable))
+
+        # Apply generic alias dispositions in fixed precedence passes so output
+        # is independent of record ordering when multiple raw keys share summaries.
+        failing_checked = [
+            entry for entry in generic_evaluations
+            if entry[1] == "checked"
+            and (entry[4] or any(summary["record_id"] in inconsistent_summary_ids
+                                 for summary in (*entry[3], *entry[5])))
+        ]
+        passing_checked = [
+            entry for entry in generic_evaluations
+            if entry[1] == "checked" and entry not in failing_checked
+        ]
+        for raw, _, _, consistent, inconsistent, unverifiable in failing_checked:
+            reasons.setdefault(raw["record_id"], "INCONSISTENT_TIMING_ALIASES")
+            for summary in inconsistent:
+                reasons.setdefault(summary["record_id"], "INCONSISTENT_TIMING_ALIASES")
+            for summary in (*consistent, *unverifiable):
+                if summary["record_id"] in inconsistent_summary_ids:
+                    reasons.setdefault(summary["record_id"], "INCONSISTENT_TIMING_ALIASES")
+        for _, status, matched_summaries, _, _, _ in generic_evaluations:
+            if status == "unqualified":
+                for summary, _ in matched_summaries:
                     reasons.setdefault(summary["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
-            else:
-                for summary in unverifiable:
-                    reasons.setdefault(summary["record_id"], "UNVERIFIABLE_TIMING_ALIASES")
-                for summary in consistent:
-                    reasons.setdefault(summary["record_id"], "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES")
+        for _, _, _, consistent, _, unverifiable in failing_checked:
+            for summary in (*consistent, *unverifiable):
+                reasons.setdefault(summary["record_id"], "UNQUALIFIED_TIMING_ALIAS_SOURCE")
+        for _, _, _, _, _, unverifiable in passing_checked:
+            for summary in unverifiable:
+                reasons.setdefault(summary["record_id"], "UNVERIFIABLE_TIMING_ALIASES")
+        for _, _, _, consistent, _, _ in passing_checked:
+            for summary in consistent:
+                reasons.setdefault(summary["record_id"], "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES")
     return reasons
 
 
@@ -600,7 +714,7 @@ def _display_reason(record):
     if not isinstance(scope, str) or not scope.strip():
         return "TIMING_SCOPE_NOT_RECORDED"
     duration = record.get("summary_seconds")
-    if not _positive(duration):
+    if not _positive(duration) or not _positive(duration * 1000.0):
         return "NO_POSITIVE_REPRESENTABLE_TIMING"
     return None
 
@@ -621,6 +735,7 @@ def normalize_preview(document, filepath, env_id):
         if record.get("performance_eligible") is not False or record.get("canonical_dashboard_ready") is not False:
             raise ValueError("Diagnostic record attempted performance promotion")
         context = record.get("context")
+        observation, pointer_reason = _cv_observation(record)
         if isinstance(context, dict) and context.get("framework") == "sklearn":
             identity, identity_reason = _identity(record)
             ingress_reason = _external_required_metadata_reason(record, record=True)
@@ -635,17 +750,18 @@ def normalize_preview(document, filepath, env_id):
                 continue
         elif not isinstance(record.get("cpu_thread_profile", {}), dict):
             invalid_metadata[rid] = "INVALID_CPU_THREAD_PROFILE"
-            continue
+            if pointer_reason or not _valid_alias_routing(record, observation):
+                continue
         elif not _valid_job_metadata(record) or not _valid_record_metadata(record):
             invalid_metadata[rid] = "INVALID_NATIVE_TIMING_METADATA"
-            continue
-        observation, pointer_reason = _cv_observation(record)
+            if pointer_reason or not _valid_alias_routing(record, observation):
+                continue
         if pointer_reason:
-            invalid_metadata[rid] = pointer_reason
+            invalid_metadata.setdefault(rid, pointer_reason)
             continue
         observations[rid] = observation
         alias_candidates.append(record)
-    alias_reasons = _alias_dispositions(alias_candidates, observations)
+    alias_reasons = _alias_dispositions(alias_candidates, observations, invalid_metadata)
     source_hash = hashlib.sha256(filepath.read_bytes()).hexdigest()
     for record in records:
         rid = record["record_id"]
@@ -697,7 +813,7 @@ def normalize_preview(document, filepath, env_id):
         run = {"run_id": _identifier("diagnostic", rid), "env_id": local_env, "category_ids": [CATEGORY["category_id"]],
                "model_id": model_id, "framework": identity.get("framework", "statgpu"), "backend": identity["backend"], "scale": scale,
                "benchmark_session_id": record["campaign_id"], "comparison_id": "diagnostic:" + record["job_id"],
-               "case_id": _identifier("case", [record["job_id"], identity, record["row_pointer"], context.get("problem")]),
+               "case_id": _identifier("case", [record["campaign_id"], record["job_id"], identity, record["row_pointer"], context.get("problem")]),
                "method_config_id": _identifier("method", [record["configuration"], cpu, scope, record["raw_pointer"]]),
                "parameters": {"diagnostic_only": True, "scope": scope, "original_context": context,
                               "raw_path": record["raw_path"], "raw_sha256": record.get("raw_sha256")},

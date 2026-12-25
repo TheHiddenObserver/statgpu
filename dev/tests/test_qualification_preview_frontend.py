@@ -1174,6 +1174,10 @@ def test_legacy_native_timing_without_raw_hash_keeps_job_qualified_provenance(tm
     ("nonpositive-negative", "NO_POSITIVE_REPRESENTABLE_TIMING"),
     ("nonpositive-none", "NO_POSITIVE_REPRESENTABLE_TIMING"),
     ("missing-sample-count", "NATIVE_TIMING_MISMATCH"),
+    ("empty-raw-array", "NO_POSITIVE_REPRESENTABLE_TIMING"),
+    ("invalid-cpu-profile", "INVALID_CPU_THREAD_PROFILE"),
+    ("invalid-sample-count", "INVALID_NATIVE_TIMING_METADATA"),
+    ("ms-overflow", "NO_POSITIVE_REPRESENTABLE_TIMING"),
 ])
 def test_unqualified_generic_raw_withholds_dependent_summaries_without_claiming_retention(tmp_path, case, raw_code):
     from dev.benchmarks.generate_benchmark_data import generate
@@ -1225,6 +1229,16 @@ def test_unqualified_generic_raw_withholds_dependent_summaries_without_claiming_
         raw["summary_seconds"] = None
     elif case == "missing-sample-count":
         raw.pop("sample_count")
+    elif case == "empty-raw-array":
+        raw.update(raw_value=[], sample_count=0)
+        raw.pop("summary_seconds")
+    elif case == "invalid-cpu-profile":
+        raw["cpu_thread_profile"] = None
+        summary.update(raw_value=0.9, summary_seconds=0.9)
+    elif case == "invalid-sample-count":
+        raw["sample_count"] = False
+    elif case == "ms-overflow":
+        raw.update(raw_value=[1e308], sample_count=1, summary_seconds=1e308)
     doc["records"] = records
     path = save(tmp_path / "preview.json", doc)
     bundle = build_bundle(path)
@@ -1235,6 +1249,628 @@ def test_unqualified_generic_raw_withholds_dependent_summaries_without_claiming_
     manifest = build_external_manifest(path, bundle, "2026-10-25")
     data, _, _ = generate(tmp_path, deterministic=True, manifest=manifest, strict_sources=True)
     assert data["runs"] == []
+
+
+@pytest.mark.parametrize("case,summary_code", [
+    ("raw-mismatch", "NATIVE_TIMING_MISMATCH"),
+    ("cross-job-conflict", "CONFLICTING_RAW_TIMING"),
+    ("unqualified", "CORRECTNESS_OR_EVIDENCE_NOT_QUALIFIED"),
+])
+def test_corrupted_generic_summary_withholds_raw_and_preserves_summary_code(tmp_path, case, summary_code):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.3],
+        summary_seconds=0.2,
+    )
+    summary = copy.deepcopy(raw)
+    summary.pop("sample_count")
+    summary.update(
+        record_id="gen-summary",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.2,
+        summary_seconds=0.2,
+    )
+    records = [raw, summary]
+    if case == "raw-mismatch":
+        summary["raw_value"] = 0.9
+    elif case == "cross-job-conflict":
+        conflict = copy.deepcopy(summary)
+        conflict.update(record_id="gen-summary-job2", job_id="job-2", raw_value=0.9, summary_seconds=0.9)
+        records.append(conflict)
+    elif case == "unqualified":
+        summary.update(validation_status="failed", evidence_errors=["nonconverged"])
+    doc["records"] = records
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-raw"] == "INCONSISTENT_TIMING_ALIASES"
+    assert issues["gen-summary"] == summary_code
+
+
+@pytest.mark.parametrize("raw_order", [("raw", "samples"), ("samples", "raw")])
+def test_conflicting_generic_raw_keys_are_order_independent(tmp_path, raw_order):
+    doc = preview()
+    raw_a = doc["records"][0]
+    raw_a.update(
+        record_id="gen-raw-a",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.3],
+        summary_seconds=0.2,
+    )
+    raw_b = copy.deepcopy(raw_a)
+    raw_b.update(
+        record_id="gen-raw-b",
+        raw_pointer="/results/0/samples_seconds",
+        timing_key="samples_seconds",
+        raw_value=[0.4, 0.5, 0.6],
+        summary_seconds=0.5,
+    )
+    med = copy.deepcopy(raw_a)
+    med.pop("sample_count")
+    med.update(
+        record_id="gen-med",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.2,
+        summary_seconds=0.2,
+    )
+    by_name = {"raw": raw_a, "samples": raw_b}
+    doc["records"] = [by_name[raw_order[0]], by_name[raw_order[1]], med]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues == {
+        "gen-raw-a": "INCONSISTENT_TIMING_ALIASES",
+        "gen-raw-b": "INCONSISTENT_TIMING_ALIASES",
+        "gen-med": "INCONSISTENT_TIMING_ALIASES",
+    }
+
+
+@pytest.mark.parametrize("case,raw_code,sibling_code", [
+    ("empty-raw-array", "NO_POSITIVE_REPRESENTABLE_TIMING", "UNQUALIFIED_TIMING_ALIAS_SOURCE"),
+    ("invalid-cpu-profile", "INVALID_CPU_THREAD_PROFILE", "UNQUALIFIED_TIMING_ALIAS_SOURCE"),
+    ("ms-overflow", "NO_POSITIVE_REPRESENTABLE_TIMING", "UNVERIFIABLE_TIMING_ALIASES"),
+    ("blank-scope", "TIMING_SCOPE_NOT_RECORDED", "UNQUALIFIED_TIMING_ALIAS_SOURCE"),
+])
+def test_unqualified_or_overflow_cv_canonical_withholds_aliases_without_false_retention(
+    tmp_path, case, raw_code, sibling_code
+):
+    doc = cv_preview(phase=False)
+    raw = doc["records"][0]
+    if case == "empty-raw-array":
+        raw.update(raw_value=[], sample_count=0)
+        raw.pop("summary_seconds")
+    elif case == "invalid-cpu-profile":
+        raw["cpu_thread_profile"] = None
+    elif case == "ms-overflow":
+        raw.update(raw_value=[1e308], sample_count=1, summary_seconds=1e308)
+    elif case == "blank-scope":
+        raw["timing_scope"] = "   "
+        for row in doc["records"][1:]:
+            row["timing_scope"] = "   "
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["raw-sample-record"] == raw_code
+    expected_sibling = raw_code if case == "blank-scope" else sibling_code
+    assert issues["median"] == expected_sibling
+    assert "ALIAS_OF_RETAINED_OBSERVATIONS" not in issues.values()
+
+
+def test_conflicting_cv_sibling_median_is_not_overwritten_as_retained_alias(tmp_path):
+    doc = cv_preview(phase=False)
+    conflict = copy.deepcopy(doc["records"][1])
+    conflict.update(record_id="job2-median-conflict", job_id="job-2", raw_value=0.9, summary_seconds=0.9)
+    doc["records"].append(conflict)
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["median"] == "CONFLICTING_RAW_TIMING"
+    assert issues["job2-median-conflict"] == "CONFLICTING_RAW_TIMING"
+    assert issues["raw-sample-record"] == "INCONSISTENT_TIMING_ALIASES"
+    assert "ALIAS_OF_RETAINED_OBSERVATIONS" not in issues.values()
+
+
+def test_conflicting_native_cv_repeat_pointers_withhold_both_groups(tmp_path):
+    doc = cv_preview(phase=False)
+    doc["records"] = [row for row in doc["records"] if not row["raw_pointer"].endswith("/median_seconds")]
+    for row in doc["records"]:
+        row["context"]["dtype"] = "float64"
+    other = cv_preview(phase=False)
+    other_rows = [row for row in other["records"] if not row["raw_pointer"].endswith("/raw_seconds")]
+    for row in other_rows:
+        row["record_id"] = "f32-" + row["record_id"]
+        row["context"]["dtype"] = "float32"
+        if row["raw_pointer"].endswith("/median_seconds"):
+            row.update(raw_value=0.5, summary_seconds=0.5)
+        elif row["raw_pointer"].endswith("/repeat_samples/0/total_fit_ms"):
+            row.update(raw_value=400.0, summary_seconds=0.4)
+        elif row["raw_pointer"].endswith("/repeat_samples/1/total_fit_ms"):
+            row.update(raw_value=600.0, summary_seconds=0.6)
+        elif row["raw_pointer"].endswith("/repeat_samples/2/total_fit_ms"):
+            row.update(raw_value=500.0, summary_seconds=0.5)
+    doc["records"].extend(other_rows)
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    for idx in range(3):
+        assert issues[f"repeat-{idx}"] == "CONFLICTING_RAW_TIMING"
+        assert issues[f"f32-repeat-{idx}"] == "CONFLICTING_RAW_TIMING"
+    assert issues["raw-sample-record"] == "INCONSISTENT_TIMING_ALIASES"
+    assert issues["f32-median"] == "INCONSISTENT_TIMING_ALIASES"
+
+
+def test_cross_framework_same_artifact_pointer_is_conflicting(tmp_path):
+    doc = sklearn_cv_preview()
+    sk_row = doc["records"][0]
+    nat_row = copy.deepcopy(cv_preview(phase=True)["records"][0])
+    nat_row.update(
+        record_id="nat-same-ptr",
+        job_id="job-nat",
+        raw_sha256=sk_row["raw_sha256"],
+        raw_pointer=sk_row["raw_pointer"],
+        summary_seconds=sk_row["summary_seconds"],
+        raw_value=sk_row["raw_value"],
+        unit="milliseconds",
+    )
+    doc["records"].append(nat_row)
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues[sk_row["record_id"]] == "CONFLICTING_RAW_TIMING"
+    assert issues["nat-same-ptr"] == "CONFLICTING_RAW_TIMING"
+
+
+def test_cross_framework_collision_at_sklearn_embedded_repeat_pointer_is_conflicting(tmp_path):
+    doc = sklearn_cv_preview()
+    sk_row = doc["records"][0]
+    nat_row = copy.deepcopy(preview()["records"][0])
+    nat_row.pop("sample_count")
+    nat_row.update(
+        record_id="nat-repeat-collision",
+        job_id="job-nat",
+        raw_sha256=sk_row["raw_sha256"],
+        raw_pointer="/results/0/case/runs/0/repeat_samples/0/cv_evaluation_ms",
+        timing_key="cv_evaluation_ms",
+        unit="milliseconds",
+        raw_value=999.0,
+        summary_seconds=0.999,
+    )
+    doc["records"].append(nat_row)
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues[sk_row["record_id"]] == "CONFLICTING_RAW_TIMING"
+    assert issues["nat-repeat-collision"] == "CONFLICTING_RAW_TIMING"
+
+
+@pytest.mark.parametrize("target,field", [
+    ("cv-raw", "configuration"),
+    ("cv-raw", "suite_or_lane"),
+    ("cv-raw", "row_pointer"),
+    ("cv-repeat", "configuration"),
+    ("generic-raw", "configuration"),
+    ("generic-raw", "suite_or_lane"),
+    ("generic-summary", "configuration"),
+])
+def test_invalid_nonrouting_metadata_still_participates_in_alias_withholding(tmp_path, target, field):
+    if target.startswith("cv-"):
+        doc = cv_preview(phase=False)
+        idx = 0 if target == "cv-raw" else 2
+        doc["records"][idx][field] = None
+        if target == "cv-raw":
+            doc["records"][idx].update(raw_value=[9.0, 9.0, 9.0], summary_seconds=9.0)
+        else:
+            doc["records"][idx].update(raw_value=9000.0, summary_seconds=9.0)
+    else:
+        doc = preview()
+        raw = doc["records"][0]
+        raw.update(
+            record_id="gen-raw",
+            raw_pointer="/results/0/raw_seconds",
+            timing_key="raw_seconds",
+            sample_count=3,
+            unit="seconds",
+            raw_value=[0.1, 0.2, 0.3],
+            summary_seconds=0.2,
+        )
+        med = copy.deepcopy(raw)
+        med.pop("sample_count")
+        med.update(
+            record_id="gen-med",
+            raw_pointer="/results/0/median_seconds",
+            timing_key="median_seconds",
+            raw_value=0.2,
+            summary_seconds=0.2,
+        )
+        if target == "generic-raw":
+            raw[field] = None
+            raw.update(raw_value=[9.0, 9.0, 9.0], summary_seconds=9.0)
+        else:
+            med[field] = None
+            med.update(raw_value=0.9, summary_seconds=0.9)
+        doc["records"] = [raw, med]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    codes = {issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert "INVALID_NATIVE_TIMING_METADATA" in codes
+    assert "ALIAS_OF_RETAINED_OBSERVATIONS" not in codes
+    assert "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES" not in codes
+
+
+@pytest.mark.parametrize("case,expect_runs,summary_code", [
+    ("consistent-sample-count", 1, "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES"),
+    ("consistent-seconds-scalar-sample-count", 1, "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES"),
+    ("conflicting-value-with-sample-count", 0, "INCONSISTENT_TIMING_ALIASES"),
+    ("mismatched-sample-count", 0, "INCONSISTENT_TIMING_ALIASES"),
+    ("empty-list-raw-value", 0, "NATIVE_TIMING_MISMATCH"),
+    ("zero-sample-count", 0, "INVALID_NATIVE_TIMING_METADATA"),
+    ("bool-sample-count", 0, "INVALID_NATIVE_TIMING_METADATA"),
+])
+def test_generic_summary_with_sample_count_or_list_raw_value_is_not_bypassed(
+    tmp_path, case, expect_runs, summary_code
+):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.3],
+        summary_seconds=0.2,
+    )
+    med = copy.deepcopy(raw)
+    med.update(
+        record_id="gen-med",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.2,
+        summary_seconds=0.2,
+    )
+    if case == "consistent-seconds-scalar-sample-count":
+        med.update(raw_pointer="/results/0/seconds", timing_key="seconds")
+    elif case == "conflicting-value-with-sample-count":
+        med.update(raw_value=0.9, summary_seconds=0.9)
+    elif case == "mismatched-sample-count":
+        med["sample_count"] = 5
+    elif case == "empty-list-raw-value":
+        med.pop("sample_count")
+        med.update(raw_value=[], summary_seconds=0.9)
+    elif case == "zero-sample-count":
+        med.update(sample_count=0, raw_value=0.9, summary_seconds=0.9)
+    elif case == "bool-sample-count":
+        med.update(sample_count=False, raw_value=0.9, summary_seconds=0.9)
+    doc["records"] = [raw, med]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert len(bundle["benchmark_data"]["runs"]) == expect_runs
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-med"] == summary_code
+    if expect_runs == 0:
+        assert issues["gen-raw"] == "INCONSISTENT_TIMING_ALIASES"
+
+
+@pytest.mark.parametrize("case,expected_summary_code", [
+    ("unqualified-and-valid", "UNQUALIFIED_TIMING_ALIAS_SOURCE"),
+    ("unqualified-and-inconsistent", "INCONSISTENT_TIMING_ALIASES"),
+    ("unverifiable-and-valid", "UNVERIFIABLE_TIMING_ALIASES"),
+])
+def test_multi_raw_generic_alias_dispositions_are_order_independent(tmp_path, case, expected_summary_code):
+    results = []
+    for reverse in (False, True):
+        doc = preview()
+        raw_a = doc["records"][0]
+        raw_a.update(
+            record_id="raw-a",
+            raw_pointer="/results/0/raw_seconds",
+            timing_key="raw_seconds",
+            sample_count=3,
+            unit="seconds",
+            raw_value=[0.1, 0.2, 0.3],
+            summary_seconds=0.2,
+        )
+        raw_b = copy.deepcopy(raw_a)
+        raw_b.update(
+            record_id="raw-b",
+            raw_pointer="/results/0/samples_seconds",
+            timing_key="samples_seconds",
+        )
+        summary = copy.deepcopy(raw_a)
+        summary.pop("sample_count")
+        summary.update(
+            record_id="shared-summary",
+            raw_pointer="/results/0/median_seconds",
+            timing_key="median_seconds",
+            raw_value=0.2,
+            summary_seconds=0.2,
+        )
+        if case == "unqualified-and-valid":
+            raw_a.update(validation_status="failed", summary_seconds=0.5, raw_value=[0.4, 0.5, 0.6])
+        elif case == "unqualified-and-inconsistent":
+            raw_a.update(validation_status="failed")
+            summary.update(raw_value=0.8, summary_seconds=0.8)
+        elif case == "unverifiable-and-valid":
+            raw_a.pop("raw_value")
+            summary.update(raw_pointer="/results/0/mean_seconds", timing_key="mean_seconds")
+        pair = [raw_b, raw_a] if reverse else [raw_a, raw_b]
+        doc["records"] = [*pair, summary]
+        bundle = build_bundle(save(tmp_path / f"preview-{reverse}.json", doc))
+        issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+        results.append(issues)
+    assert results[0] == results[1]
+    assert results[0]["shared-summary"] == expected_summary_code
+
+
+def test_multi_campaign_shared_job_id_has_unique_strict_manifest_run_identity(tmp_path):
+    from dev.benchmarks.generate_benchmark_data import generate, validate_output, validate_against_schema
+    from dev.benchmarks.frontend_data.cli import validate_semantic
+
+    doc = preview()
+    rec1 = doc["records"][0]
+    rec1.update(record_id="rec-1", campaign_id="campaign-1", job_id="shared-job")
+    rec2 = copy.deepcopy(rec1)
+    rec2.update(record_id="rec-2", campaign_id="campaign-2", job_id="shared-job")
+    doc["records"] = [rec1, rec2]
+    path = save(tmp_path / "preview.json", doc)
+    bundle = build_bundle(path)
+    assert len(bundle["benchmark_data"]["runs"]) == 2
+    manifest = build_external_manifest(path, bundle, "2026-10-25")
+    data, _, _ = generate(tmp_path, deterministic=True, manifest=manifest, strict_sources=True)
+    assert len(data["runs"]) == 2
+    assert len({row["run_id"] for row in data["runs"]}) == 2
+    assert validate_output(data) == []
+    assert validate_against_schema(data) == []
+    assert validate_semantic(data) == []
+
+
+@pytest.mark.parametrize("raw_key,summary_key,unit", [
+    ("raw_seconds", "median_seconds", "seconds"),
+    ("samples_seconds", "median_seconds", "seconds"),
+    ("times_ms", "time_ms", "milliseconds"),
+    ("fit_ms_all", "fit_ms", "milliseconds"),
+    ("seconds", "median_seconds", "seconds"),
+    ("fit_seconds", "median_seconds", "seconds"),
+])
+@pytest.mark.parametrize("bad_raw_value", [None, 0, -1.0, "error"])
+def test_malformed_raw_without_sample_count_withholds_dependent_summary(
+    tmp_path, raw_key, summary_key, unit, bad_raw_value
+):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.pop("sample_count")
+    raw.pop("summary_seconds")
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer=f"/results/0/{raw_key}",
+        timing_key=raw_key,
+        unit=unit,
+        raw_value=bad_raw_value,
+    )
+    summary = copy.deepcopy(raw)
+    summary.update(
+        record_id="gen-summary",
+        raw_pointer=f"/results/0/{summary_key}",
+        timing_key=summary_key,
+        raw_value=200.0 if unit == "milliseconds" else 0.2,
+        summary_seconds=0.2,
+    )
+    doc["records"] = [raw, summary]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-raw"] == "NO_POSITIVE_REPRESENTABLE_TIMING"
+    assert issues["gen-summary"] == "UNQUALIFIED_TIMING_ALIAS_SOURCE"
+
+
+def test_disagreeing_scalar_raw_seconds_without_sample_count_withholds_summary(tmp_path):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.pop("sample_count")
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        unit="seconds",
+        raw_value=0.9,
+        summary_seconds=0.9,
+    )
+    summary = copy.deepcopy(raw)
+    summary.update(
+        record_id="gen-summary",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.2,
+        summary_seconds=0.2,
+    )
+    doc["records"] = [raw, summary]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues == {
+        "gen-raw": "INCONSISTENT_TIMING_ALIASES",
+        "gen-summary": "INCONSISTENT_TIMING_ALIASES",
+    }
+
+
+def test_scalar_seconds_with_sample_count_does_not_override_verified_mean_alias(tmp_path):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.9],
+        summary_seconds=0.2,
+    )
+    sec = copy.deepcopy(raw)
+    sec.update(
+        record_id="gen-sec",
+        raw_pointer="/results/0/seconds",
+        timing_key="seconds",
+        raw_value=0.2,
+        summary_seconds=0.2,
+    )
+    mean = copy.deepcopy(raw)
+    mean.pop("sample_count")
+    mean.update(
+        record_id="gen-mean",
+        raw_pointer="/results/0/mean_seconds",
+        timing_key="mean_seconds",
+        raw_value=0.4,
+        summary_seconds=0.4,
+    )
+    doc["records"] = [raw, sec, mean]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    row, = bundle["benchmark_data"]["runs"]
+    assert row["evidence"]["raw_pointer"] == "/results/0/raw_seconds"
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues == {
+        "gen-sec": "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES",
+        "gen-mean": "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES",
+    }
+
+
+@pytest.mark.parametrize("target_index,bad_count", [(1, 99), (2, 99)])
+def test_cv_sibling_contradictory_sample_count_withholds_group(tmp_path, target_index, bad_count):
+    doc = cv_preview(phase=False)
+    doc["records"][target_index]["sample_count"] = bad_count
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert bundle["benchmark_data"]["runs"] == []
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert set(issues.values()) == {"INCONSISTENT_TIMING_ALIASES"}
+
+
+@pytest.mark.parametrize("raw_key", ["fit_seconds", "seconds"])
+@pytest.mark.parametrize("case,expect_runs,summary_code", [
+    ("disagreeing-scalar", 0, "INCONSISTENT_TIMING_ALIASES"),
+    ("matching-scalar", 1, "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES"),
+    ("matching-scalar-with-sample-count", 1, "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES"),
+    ("corrupted-summary", 0, "NATIVE_TIMING_MISMATCH"),
+])
+def test_positive_scalar_fit_seconds_and_standalone_seconds_validate_aliases(
+    tmp_path, raw_key, case, expect_runs, summary_code
+):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.pop("sample_count")
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer=f"/results/0/{raw_key}",
+        timing_key=raw_key,
+        unit="seconds",
+        raw_value=0.9,
+        summary_seconds=0.9,
+    )
+    med = copy.deepcopy(raw)
+    med.update(
+        record_id="gen-med",
+        raw_pointer="/results/0/median_seconds",
+        timing_key="median_seconds",
+        raw_value=0.9,
+        summary_seconds=0.9,
+    )
+    if case == "disagreeing-scalar":
+        med.update(raw_value=0.2, summary_seconds=0.2)
+    elif case == "matching-scalar-with-sample-count":
+        raw["sample_count"] = 3
+        med["sample_count"] = 3
+    elif case == "corrupted-summary":
+        med["raw_value"] = 0.2
+    doc["records"] = [raw, med]
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert len(bundle["benchmark_data"]["runs"]) == expect_runs
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-med"] == summary_code
+    if expect_runs == 0:
+        assert issues["gen-raw"] == "INCONSISTENT_TIMING_ALIASES"
+
+
+@pytest.mark.parametrize("case,expect_runs,sec_code", [
+    ("legacy-matching", 1, "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES"),
+    ("legacy-conflicting", 0, "INCONSISTENT_TIMING_ALIASES"),
+    ("list-conflicting", 0, "INCONSISTENT_TIMING_ALIASES"),
+    ("list-mismatch", 0, "NATIVE_TIMING_MISMATCH"),
+    ("list-unqualified", 0, "CORRECTNESS_OR_EVIDENCE_NOT_QUALIFIED"),
+])
+def test_raw_seconds_always_governs_sibling_seconds_including_legacy_and_list(
+    tmp_path, case, expect_runs, sec_code
+):
+    doc = preview()
+    raw = doc["records"][0]
+    raw.update(
+        record_id="gen-raw",
+        raw_pointer="/results/0/raw_seconds",
+        timing_key="raw_seconds",
+        sample_count=3,
+        unit="seconds",
+        raw_value=[0.1, 0.2, 0.9],
+        summary_seconds=0.2,
+    )
+    sec = copy.deepcopy(raw)
+    sec.update(
+        record_id="gen-sec",
+        raw_pointer="/results/0/seconds",
+        timing_key="seconds",
+    )
+    records = [raw, sec]
+    if case == "legacy-matching":
+        sec.pop("raw_value")
+        mean = copy.deepcopy(raw)
+        mean.pop("sample_count")
+        mean.update(
+            record_id="gen-mean",
+            raw_pointer="/results/0/mean_seconds",
+            timing_key="mean_seconds",
+            raw_value=0.4,
+            summary_seconds=0.4,
+        )
+        records.append(mean)
+    elif case == "legacy-conflicting":
+        sec.pop("raw_value")
+        sec["summary_seconds"] = 0.9
+    elif case == "list-conflicting":
+        sec.update(raw_value=[0.4, 0.5, 0.6], summary_seconds=0.5)
+    elif case == "list-mismatch":
+        sec["summary_seconds"] = 0.9
+    elif case == "list-unqualified":
+        sec.update(validation_status="failed", evidence_errors=["nonconverged"])
+    doc["records"] = records
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    assert len(bundle["benchmark_data"]["runs"]) == expect_runs
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["gen-sec"] == sec_code
+    if case == "legacy-matching":
+        assert issues["gen-mean"] == "SUMMARY_ALIAS_OF_RETAINED_RAW_SAMPLES"
+    else:
+        assert issues["gen-raw"] == "INCONSISTENT_TIMING_ALIASES"
+
+
+def test_sklearn_repeat_with_contradicting_embedded_vector_is_inconsistent_alias(tmp_path):
+    doc = sklearn_cv_preview()
+    # Keep median (200.0) and repeat-0's own value (100.0) matching, but corrupt
+    # a different entry of repeat-0's embedded repeat_samples vector.
+    doc["records"][1]["context"]["case"]["runs"][0]["repeat_samples"][1]["cv_evaluation_ms"] = 999.0
+    bundle = build_bundle(save(tmp_path / "preview.json", doc))
+    row, = bundle["benchmark_data"]["runs"]
+    assert row["framework"] == "sklearn"
+    assert row["metrics"]["operation_timing"]["duration_ms"] == 200.0
+    issues = {issue["message"].split(":", 1)[0]: issue["code"] for issue in bundle["parse_report"]["issues"]}
+    assert issues["repeat-0"] == "INCONSISTENT_TIMING_ALIASES"
+    assert issues["repeat-1"] == "ALIAS_OF_RETAINED_OBSERVATIONS"
+    assert issues["repeat-2"] == "ALIAS_OF_RETAINED_OBSERVATIONS"
 
 
 @pytest.mark.parametrize("summary_order", [("mean", "median"), ("median", "mean")])
