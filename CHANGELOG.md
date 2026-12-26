@@ -2,6 +2,13 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — bilingual model guides, GPU starter guide, and acknowledgements
+
+- Added bilingual Lasso de-biased & simultaneous inference companion guides (`docs/{en,cn}/models/regression/lasso-inference.md`) with executable formula-reconstruction tests, updated for the released `0.3.0` `nodewise_alpha` interface.
+- Added bilingual Survival family overview pages (`docs/{en,cn}/models/survival/README.md`) and updated cross-links from `docs/{en,cn}/{README,models/README,models/regression/README,models/coxph}.md`.
+- Added bilingual GPU starter guides (`docs/{en,cn}/guides/when-to-use-gpu.md`), four self-contained accessible SVG illustrations (`docs/public/images/gpu-{work,journey}-{en,cn}.svg`), and bilingual acknowledgements pages (`docs/{en,cn}/acknowledgements.md`) with doc-contract tests.
+- Fixed unescaped LaTeX underscores in `covariance-min-cov-det.md` (`\text{support\_fraction}`) and `anova-posthoc.md` (`\texttt{mean\_diff}`), and enabled `/images/` link verification in `dev/validation/check_docs_contracts.py`.
+
 ## Unreleased — diagnostic benchmark display & provenance (PR #260)
 
 - Completed explicit `sklearn` scoped-CV timing adapter with strict ingress, dimension, lineage, and optional runtime-version validation.

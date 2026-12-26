@@ -1,7 +1,7 @@
 # StatGPU 文档
 
 > 语言：中文  
-> 最后更新：2026-10-20  
+> 最后更新：2026-12-26  
 > 切换：[English](../en/README.md)
 
 官方网站与在线文档：[statgpu.github.io](https://statgpu.github.io/)。
@@ -25,7 +25,7 @@
 通过[方法族选择入口](models/README.md)匹配要回答的问题。
 各方法族入口链接到对应教程与完整 API 参考。
 
-- 响应模型：[回归](models/regression/README.md)按响应类型与惩罚项选择；[生存分析](models/coxph.md)处理事件时间数据
+- 响应模型：[回归](models/regression/README.md)按响应类型与惩罚项选择；[生存分析](models/survival/README.md)处理事件时间数据
 - 统计问题：[检验](models/testing/README.md)处理组间比较与多个检验；[协方差](models/covariance/README.md)描述共同变化与精度矩阵
 - 灵活拟合与变量选择：[非参数方法](models/nonparametric/README.md)涵盖密度、曲线与核特征；[特征选择](models/feature-selection/README.md)比较逐步与 knockoff 方法
 - 数据结构：[面板数据](panel/README.md)处理个体/时间观测；[无监督学习](unsupervised/README.md)在没有响应变量时探索结构
@@ -39,6 +39,7 @@
 - [statgpu 的交叉验证如何工作](guides/cross-validation-design.md) — 公开执行模型、加速思想与统计不变量
 - [CoxPHCV 实验性筛选安全策略](guides/cox-cv-staged-safety.md) — 实验性筛选控制的用户可见行为
 - [求解器 × 惩罚项兼容性矩阵](guides/solver-penalty-matrix.md) — 损失函数 × 惩罚项 × 求解器兼容性
+- [什么时候值得用 GPU？](guides/when-to-use-gpu.md) — 并行矩阵计算、传输成本与 CPU/GPU 取舍图解
 - [设备与 GPU 内存](guides/device-and-memory.md) — 设备选择与内存清理
 - [PyTorch 后端](guides/pytorch-backend.md) — PyTorch 后端使用说明
 - [回归诊断](guides/regression-diagnostics.md) — 残差、杠杆值、Cook 距离与 VIF
@@ -73,3 +74,4 @@
 - [损失函数 × 惩罚项 × 求解器框架](guides/loss-penalty-solver-framework.md) — 各组件如何组合与分发
 - [L-BFGS Float32 数值行为](guides/lbfgs-float32-precision-contract.md) — 如何解释原生 float32 的跨后端差异
 - [变更记录](changelog.md) — 版本历史
+- [致谢](acknowledgements.md) — 贡献者与算力/API 支持方
