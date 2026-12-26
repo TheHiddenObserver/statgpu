@@ -40,7 +40,8 @@ pytest \
   dev/tests/test_benchmark_inventory_v2.py \
   dev/tests/test_frontend_contracts.py \
   dev/tests/test_frontend_domain_coverage.py \
-  dev/tests/test_panel_stage_b_frontend_source.py -v
+  dev/tests/test_panel_stage_b_frontend_source.py \
+  dev/tests/test_qualification_preview_frontend.py -v
 
 python dev/benchmarks/generate_benchmark_data.py \
   --out frontend/public/data/benchmark_data.json \
@@ -95,18 +96,7 @@ A rounded distribution Markdown report is not enough to synthesize repeat-level 
 
 The [remaining-work plan after PR #78](../../dev/plans/statgpu_benchmark_dashboard_next_phase_plan.md) is historical. Its old counts, readiness conditions, browser coverage, and future-work list are not a current queue. The [historical benchmark artifact index](../../dev/guides/historical-benchmark-artifacts.md) preserves older remote experiment references separately from current user guidance.
 
-## Technical references
-
-- [Schema v1.1](../../docs/benchmark-dashboard/schema-v1.1.md)
-- [Parser contracts](../../docs/benchmark-dashboard/parser-contracts.md)
-- [Aggregation contract](../../docs/benchmark-dashboard/aggregation-contract.md)
-- [Domain coverage audit and plan](../../docs/benchmark-dashboard/domain-coverage-audit-plan.md)
-- [Method coverage audit](../../docs/benchmark-dashboard/method-coverage-audit.md)
-- [Remaining-module audit](../../docs/benchmark-dashboard/remaining-module-audit.md)
-- [Robust-loss comparison plan](../../docs/benchmark-dashboard/robust-loss-comparison-plan.md)
-- [Penalized robust/quantile plan](../../docs/benchmark-dashboard/penalized-robust-quantile-plan.md)
-
-### Host CPU limits and source provenance
+## Host CPU limits and source provenance
 
 The **Host CPU limits** selector uses recorded library pool and Torch host
 thread limits, including observations on GPU runs. It does not measure CPU utilization or prove
@@ -155,3 +145,15 @@ version metadata remains unknown; malformed versions retain their separate
 diagnostic record to canonical/performance eligibility still reject the import.
 Malformed StatGPU record metadata, thread profiles and scoped-CV array indices
 are reported per record, so other observations can still be exported.
+
+## Technical references
+
+- [Schema v1.2](../../docs/benchmark-dashboard/schema-v1.2.md)
+- [Schema v1.1](../../docs/benchmark-dashboard/schema-v1.1.md)
+- [Parser contracts](../../docs/benchmark-dashboard/parser-contracts.md)
+- [Aggregation contract](../../docs/benchmark-dashboard/aggregation-contract.md)
+- [Domain coverage audit and plan](../../docs/benchmark-dashboard/domain-coverage-audit-plan.md)
+- [Method coverage audit](../../docs/benchmark-dashboard/method-coverage-audit.md)
+- [Remaining-module audit](../../docs/benchmark-dashboard/remaining-module-audit.md)
+- [Robust-loss comparison plan](../../docs/benchmark-dashboard/robust-loss-comparison-plan.md)
+- [Penalized robust/quantile plan](../../docs/benchmark-dashboard/penalized-robust-quantile-plan.md)
