@@ -62,7 +62,7 @@ test('recorded case IDs and public API names remain visible and overflow cannot 
 
 test('local preview loads alongside canonical data, filters, clears, rejects a replacement, and recovers', async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('.header')).toBeVisible();
+  await expect(page.locator('.header:not(.header-loading)')).toBeVisible({ timeout: 60000 });
   const canonicalCount = await page.locator('.overview-table-title').textContent();
   await page.getByText('Local benchmark update preview', { exact: true }).click();
   const input = page.locator('#preview-file');
@@ -94,6 +94,7 @@ test('local preview loads alongside canonical data, filters, clears, rejects a r
 test('preview renders untrusted artifact text as text, not HTML', async ({ page }) => {
   const value = fixture(); value.records[0].context.operation = '<img src=x onerror="alert(1)">';
   await page.goto('/');
+  await expect(page.locator('.header:not(.header-loading)')).toBeVisible({ timeout: 60000 });
   await page.getByText('Local benchmark update preview', { exact: true }).click();
   await page.locator('#preview-file').setInputFiles({ name: 'safe.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(value)) });
   await expect(page.locator('#preview-output')).toContainText('<img src=x');

@@ -14,7 +14,7 @@ const categories = [
 test.describe('Benchmark domain coverage', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await expect(page.locator('.header')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.header:not(.header-loading)')).toBeVisible({ timeout: 60000 });
   });
 
   test('all published benchmark domains render rows', async ({ page }) => {
@@ -68,7 +68,7 @@ test.describe('Benchmark domain coverage', () => {
     });
   });
 
-  test('metric scope exposes current inference and reserves the CV frontend contract', async ({
+  test('metric scope exposes current inference and CV evidence', async ({
     page,
   }) => {
     await page.getByRole('button', { name: 'None' }).click();
@@ -77,8 +77,19 @@ test.describe('Benchmark domain coverage', () => {
     const inference = page.locator('[data-metric-scope="inference"]');
     const cv = page.locator('[data-metric-scope="cross_validation"]');
     await expect(inference).toBeEnabled();
-    await expect(cv).toBeDisabled();
-    await expect(cv).toContainText('CV (0)');
+    await expect(cv).toBeEnabled();
+    await expect(cv).toContainText(/CV \([1-9]\d*\)/);
+
+    await cv.click();
+    await expect(cv).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByText(/Cross-validation Metrics \(\d+\)/)).toBeVisible();
+    const cvScopeCells = page.locator('.table-container tbody tr td:nth-child(2)');
+    await expect(cvScopeCells.first()).toContainText('Cross-validation');
+    const cvScopes = await cvScopeCells.allTextContents();
+    expect(cvScopes.length).toBeGreaterThan(0);
+    expect(
+      cvScopes.every(value => value.includes('Cross-validation')),
+    ).toBeTruthy();
 
     await inference.click();
     await expect(inference).toHaveAttribute('aria-pressed', 'true');

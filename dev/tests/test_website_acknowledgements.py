@@ -39,3 +39,23 @@ def test_acknowledgements_have_exact_supplied_groups_and_surname_order(locale, h
 def test_bilingual_readme_links_acknowledgements(locale, label):
     text = (ROOT / f'docs/{locale}/README.md').read_text(encoding='utf-8')
     assert text.count(f'[{label}](acknowledgements.md)') == 1
+
+
+@pytest.mark.parametrize('page,target,label', [
+    ('docs/index.md', 'en/acknowledgements.md', 'Acknowledgements'),
+    ('docs/en/index.md', 'acknowledgements.md', 'Acknowledgements'),
+    ('docs/cn/index.md', 'acknowledgements.md', '致谢'),
+])
+def test_homepage_has_one_compact_acknowledgements_link_and_keeps_contact(page, target, label):
+    text = (ROOT / page).read_text(encoding='utf-8')
+    assert text.count(f'[{label}]({target})') == 1
+    assert 'mailto:linziqian@fzu.edu.cn' in text
+    assert 'https://github.com/TheHiddenObserver/statgpu/issues' in text
+    assert 'https://github.com/TheHiddenObserver/statgpu/blob/master/CONTRIBUTING.md' in text
+    assert not re.search(r'^## (?:Acknowledgements|致谢)$', text, re.M)
+
+
+def test_project_sidebars_link_both_acknowledgements_pages():
+    config = (ROOT / 'docs/.vitepress/config.ts').read_text(encoding='utf-8')
+    for locale in ('en', 'cn'):
+        assert config.count(f"link: '/{locale}/acknowledgements'") == 1

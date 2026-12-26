@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 test.describe('Benchmark Dashboard', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
-    await expect(page.locator('.header')).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('.header:not(.header-loading)')).toBeVisible({ timeout: 60000 });
   });
 
   test('dashboard loads with header, sidebar, charts, and table', async ({ page }) => {

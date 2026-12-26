@@ -3,7 +3,7 @@
 ## Compatibility and scope
 
 The shared JSON Schema, TypeScript types, and loader accept `1.1.0` and `1.2.0`.
-Existing committed v1.1 bundles do not change. Unsupported versions are rejected.
+Existing v1.1 bundle semantics do not change. Unsupported versions are rejected.
 Version 1.1 cannot contain the new operation/evidence fields or zero-feature scales.
 
 The standalone `statgpu-benchmark-update-preview-v1` artifact is a different,

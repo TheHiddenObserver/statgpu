@@ -1,9 +1,19 @@
 # Changelog
 
 > 语言：中文<br>
-> 最后更新：2026-10-24<br>
+> 最后更新：2026-12-26<br>
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
+
+## 未发布 — 双语文档网站入口与 Dashboard v1.2 集成
+
+### 新增
+
+- 接入 VitePress 双语文档网站（`docs/.vitepress/`、`docs/index.md`、`docs/{en,cn}/index.md`）、GitHub 兼容标题锚点、压缩本地搜索、组装产物校验脚本以及 `/statgpu/` 与 `/` 双 base 可复现构建检查。
+- 集成 `StaticJsonBenchmarkProvider`（同时支持 Schema `1.1.0` 与 `1.2.0`）、硬件分组环境选择（`physical_env_id`）以及耗时图、收敛、交叉验证和验证面板的基准会话/数据来源列，并完整保留本地诊断预览、主机 CPU 线程限制筛选与概览表来源溯源。
+- 移除 `docs/assets/benchmarks/` 与 `frontend/public/data/` 下的已提交生成产物，改由 CI 确定性组装与已跟踪产物门禁保障；`https://statgpu.github.io/` 的线上发布仍由 `statgpu/statgpu.github.io` 仓库统一负责。
+
+## 未发布 — 本地基准数据整合
 
 ### 修复 (2026-10-25)
 

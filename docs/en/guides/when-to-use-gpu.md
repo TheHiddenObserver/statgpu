@@ -171,7 +171,7 @@ For a useful CPU/GPU comparison:
 4. Synchronize the **CUDA device actually used** before and after the timed region. A CPU stopwatch around asynchronous GPU work can stop before the calculation finishes.
 5. Record CPU/GPU identity, package versions, source version, data shape, dtype, and timing scope. A faster run with failed convergence or materially different results is not an equivalent solution.
 
-The [benchmark dashboard](statgpu_benchmark_dashboard.md) contains recorded measurements. Match the environment, workload, backend, and metric scope before comparing rows. A ratio against another library is not automatically a statgpu GPU-versus-CPU speedup; historical results do not guarantee current performance. See [how to interpret and reproduce benchmarks](../benchmarks.md).
+The [benchmark dashboard](statgpu_benchmark_dashboard.md#open-dashboard) contains recorded measurements. Match the environment, workload, backend, and metric scope before comparing rows. A ratio against another library is not automatically a statgpu GPU-versus-CPU speedup; historical results do not guarantee current performance. See [how to interpret and reproduce benchmarks](../benchmarks.md).
 
 ## Further reading
 

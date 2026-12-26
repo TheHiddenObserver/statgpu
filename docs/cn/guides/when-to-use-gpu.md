@@ -169,7 +169,7 @@ print(torch_predictions.device)
 4. 在计时区间前后，同步**实际执行工作的 CUDA 设备**。GPU 操作可以异步执行，只在 CPU 上启动和停止计时，可能在计算尚未完成时就读到了耗时。
 5. 记录 CPU/GPU 型号、软件包版本、源码版本、数据形状、数据类型与计时范围。没有收敛，或数值结果明显不同的较快运行，不能视为完成了同一个问题。
 
-[基准测试面板](../../en/guides/statgpu_benchmark_dashboard.md)提供已有测量记录。比较前请对齐环境、工作量、后端与指标范围。相对另一个库的提速，不等于 statgpu 自身的 GPU/CPU 提速；历史结果也不保证当前性能。详见[基准结果的解读与复现](../benchmarks.md)。
+[基准测试面板](../../en/guides/statgpu_benchmark_dashboard.md#open-dashboard)提供已有测量记录。比较前请对齐环境、工作量、后端与指标范围。相对另一个库的提速，不等于 statgpu 自身的 GPU/CPU 提速；历史结果也不保证当前性能。详见[基准结果的解读与复现](../benchmarks.md)。
 
 ## 延伸阅读
 

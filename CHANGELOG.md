@@ -2,6 +2,12 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — bilingual website portal and Dashboard v1.2 integration
+
+- Added the bilingual VitePress documentation portal (`docs/.vitepress/`, `docs/index.md`, `docs/{en,cn}/index.md`), GitHub-compatible heading anchors, compressed local search, assembled-site verification scripts, and reproducible `/statgpu/` + `/` build gates.
+- Integrated `StaticJsonBenchmarkProvider` (supporting Schema `1.1.0` and `1.2.0`), hardware-group environment selection (`physical_env_id`), and benchmark-session/source provenance in Timing charts/tables and Convergence, Cross-validation, and Validation panels while preserving local diagnostic preview, Host CPU thread limits, and expandable overview provenance.
+- Removed committed generated dashboard bundles under `docs/assets/benchmarks/` and `frontend/public/data/` in favor of deterministic CI assembly and tracked-artifact guards; organization Pages deployment to `https://statgpu.github.io/` remains owned by `statgpu/statgpu.github.io`.
+
 ## Unreleased — bilingual model guides, GPU starter guide, and acknowledgements
 
 - Added bilingual Lasso de-biased & simultaneous inference companion guides (`docs/{en,cn}/models/regression/lasso-inference.md`) with executable formula-reconstruction tests, updated for the released `0.3.0` `nodewise_alpha` interface.
