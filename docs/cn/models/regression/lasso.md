@@ -200,6 +200,9 @@ $$
 
 在受支持的 CuPy/Torch 路径上，只有 `fit_intercept=True` 的中心化同时推断保持在成功拟合的 GPU 后端上，最终结果再整理为 NumPy。`fit_intercept=False` 的同时推断使用 NumPy 主机辅助程序，即使拟合本身在 GPU 上执行，也不属于 GPU 原生同时推断。
 
+去偏修正、标准化逐节点精度估计与共享乘子的 max-|Z| 校准推导，见
+[Lasso 推断原理](lasso-inference.md)。
+
 ### `bootstrap`
 
 残差自助法采用固定设计、固定调参配置的重复重拟合：

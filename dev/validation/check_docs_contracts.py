@@ -128,6 +128,22 @@ def validate_links(path: Path, text: str) -> list[str]:
         if not target or target.startswith(("#",) + SKIP_SCHEMES):
             continue
 
+        if target.startswith("/images/"):
+            public_images_dir = (ROOT / "docs" / "public" / "images").resolve()
+            resolved = (ROOT / "docs" / "public" / target.lstrip("/")).resolve()
+            try:
+                resolved.relative_to(public_images_dir)
+            except ValueError:
+                errors.append(
+                    f"{path.relative_to(ROOT)}: /images/ link escapes docs/public/images: {raw_target}"
+                )
+                continue
+            if not resolved.is_file():
+                errors.append(
+                    f"{path.relative_to(ROOT)}: missing /images/ file target "
+                    f"{raw_target!r} -> {resolved.relative_to(ROOT)}"
+                )
+            continue
         if target.startswith("/"):
             resolved = (ROOT / target.lstrip("/")).resolve()
         else:
