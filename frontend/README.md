@@ -1,6 +1,6 @@
 # statgpu Benchmark Frontend
 
-Interactive benchmark dashboard for statgpu, built with Vite, TypeScript, and ECharts. The dashboard consumes a generated, versioned benchmark bundle and is published at `<site-base>/dashboard/` inside the assembled website.
+Interactive benchmark dashboard for statgpu, built with Vite, TypeScript, and ECharts. The dashboard consumes a generated, schema-versioned benchmark bundle built from versioned canonical sources and is published at `<site-base>/dashboard/` inside the assembled website.
 
 ## Current coverage
 

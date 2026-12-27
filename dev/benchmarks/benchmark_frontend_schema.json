@@ -78,6 +78,8 @@
           },
           "physical_env_id": {
             "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
             "description": "Stable UI grouping key for benchmark sessions in the same hardware class; it does not prove one physical host."
           }
         }

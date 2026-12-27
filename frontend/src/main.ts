@@ -298,7 +298,7 @@ async function init(): Promise<void> {
     const hint = h(
       'small',
       {},
-      'Make sure to run: python dev/benchmarks/generate_benchmark_data.py',
+      'Generate the local bundle first: python dev/benchmarks/generate_benchmark_data.py --out frontend/public/data/benchmark_data.json --report frontend/public/data/parse_report.json --inventory-out frontend/public/data/source_inventory.json --deterministic --strict-sources',
     );
     msg.appendChild(h('br'));
     msg.appendChild(hint);
