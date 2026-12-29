@@ -1,7 +1,7 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-12-26<br>
+> Last updated: 2026-12-29<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 

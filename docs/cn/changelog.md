@@ -1,7 +1,7 @@
 # Changelog
 
 > 语言：中文<br>
-> 最后更新：2026-12-26<br>
+> 最后更新：2026-12-29<br>
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
 

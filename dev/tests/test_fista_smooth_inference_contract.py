@@ -414,17 +414,29 @@ def test_nonsmooth_l1_fista_preserves_kkt_convergence():
 def test_gpu_quick_conv_check_returns_converged_iterate_not_stale_best(
     monkeypatch,
 ):
-    """Cover the GPU elif _do_conv_check branch on smooth non-quadratic loss."""
+    """Cover GPU elif _do_conv_check convergence and smooth plateau replacement."""
     import statgpu.solvers._fista as fmod
 
-    X, y = _glm_dataset("gamma", seed=20261047, n=180, p=3)
+    class _QuantizedPlateauGammaLoss(GammaLoss):
+        """Round reported objective to 14 decimals (< _SLACK_TOLERANCE) so late iterates tie _obj_best_fista."""
+
+        def value(self, X, y, coef, sample_weight=None):
+            return np.round(super().value(X, y, coef, sample_weight=sample_weight), 14)
+
+        def fused_value_and_gradient(self, X, y, coef, sample_weight=None):
+            val, grad = super().fused_value_and_gradient(
+                X, y, coef, sample_weight=sample_weight
+            )
+            return np.round(val, 14), grad
+
+    X, y = _glm_dataset("gamma", seed=20261040, n=180, p=3)
     X_aug = np.column_stack([X, np.ones(len(X), dtype=np.float64)])
-    loss = GammaLoss()
+    loss = _QuantizedPlateauGammaLoss()
     init = np.zeros(X_aug.shape[1], dtype=np.float64)
     init[-1] = np.log(float(np.mean(y)))
 
-    # Exercise the GPU control-flow branch cleanly on NumPy arrays so CI
-    # covers both _do_full_check and _do_conv_check smooth-stopping paths.
+    # Exercise the GPU control-flow branch cleanly on NumPy arrays so CPU-only
+    # CI directly exercises the elif _do_conv_check smooth-stopping block.
     monkeypatch.setattr(fmod, "_resolve_backend", lambda *args: "cupy")
     monkeypatch.setattr(fmod, "_get_xp", lambda backend: np)
     monkeypatch.setattr(
@@ -456,7 +468,12 @@ def test_gpu_quick_conv_check_returns_converged_iterate_not_stale_best(
         )
 
     assert 1 <= n_iter < 1500
-    assert float(np.linalg.norm(loss.gradient(X_aug, y, coef))) < 5e-8
+    last_iter = n_iter - 1
+    # Verify convergence actually exited via elif _do_conv_check (not _do_full_check).
+    assert last_iter >= 20
+    assert last_iter % 3 != 0
+    assert last_iter % 5 == 0
+    assert float(np.linalg.norm(GammaLoss().gradient(X_aug, y, coef))) < 5e-8
 
 
 @pytest.mark.parametrize(
