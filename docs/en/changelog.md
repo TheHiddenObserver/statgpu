@@ -11,8 +11,15 @@ This page records user-visible changes for current and recent statgpu releases.
 
 ### Fixed
 
-- Fixed premature objective-stability early stopping for smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`), requiring proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch while keeping the stability fallback for non-smooth penalties and non-smooth losses.
+- Fixed premature objective-stability early stopping for smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`), requiring proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch while keeping the stability fallback for non-smooth penalties and non-smooth losses, and updated `docs/en/guides/solver-algorithms.md`.
 - Explicit `solver="fista"` GLM fits continue executing pure FISTA without switching optimizers and now match unpenalized IRLS and `statsmodels` parameters, standard errors, confidence intervals, and p-values across GLM families, links, and analytic weights.
+
+## Unreleased — Inverse-Gaussian mean bounds, dispersion, and CV alignment
+
+### Fixed
+
+- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with a `1e-6` lower floor in `float32`) across IRLS, fused kernels, and penalized CV scoring, and hardened `_clip_grad_on_device` norm computation against `float32` squaring overflow across NumPy, CuPy, and Torch so IRLS no longer stalls on valid small or large inverse-Gaussian means and `float32` gradients do not overflow.
+- Removed the `1e-10` variance floor on inverse-Gaussian Pearson dispersion (`_default_dispersion`, `glm_pearson_dispersion`, and SCAD/MCP oracle inference) so `nonrobust` standard errors remain accurate for valid small means below `4.64e-4`, and updated `docs/en/guides/penalized-glm-inference.md`.
 
 ## Unreleased — Bilingual website portal and Dashboard v1.2 integration
 

@@ -6,7 +6,13 @@ All notable changes to statgpu are documented here, organized by release and dat
 
 - Removed premature objective-stability early stopping on smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`) and required proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch backends, while preserving the stability fallback for non-smooth penalties and non-smooth losses (such as quantile).
 - Kept explicit `solver="fista"` GLM fits executing FISTA without substituting IRLS while reaching inference-grade parameter, standard error, covariance, and p-value accuracy across ordinary GLM families, typed wrappers, weighted fits, and CPU/GPU backends.
-- Updated the `statgpu/solvers/_fista.py` dependency digest in `dev/benchmarks/full_coverage_manifest.json` and added cross-family and multi-backend regression coverage in `dev/tests/test_fista_smooth_inference_contract.py`.
+- Updated the `statgpu/solvers/_fista.py` dependency digest in `dev/benchmarks/full_coverage_manifest.json`, documented the smooth-objective stopping criteria in `docs/{en,cn}/guides/solver-algorithms.md`, and added cross-family and multi-backend regression coverage in `dev/tests/test_fista_smooth_inference_contract.py`.
+
+## Unreleased — Inverse-Gaussian mean bounds, dispersion, and CV alignment (PR #266)
+
+- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with `1e-6` lower floor in `float32` to prevent gradient-norm squaring overflow) with IRLS weights, fused GLM kernels, and penalized CV inverse-Gaussian primitives (`_res_invgauss`/`_val_invgauss`).
+- Removed the artificial `1e-10` variance floor on $V(\mu) = \mu^3$ for inverse-Gaussian Pearson dispersion in `_default_dispersion`, `glm_pearson_dispersion`, and SCAD/MCP `_oracle_pearson_dispersion`, preventing silent standard-error underestimation for valid small means ($\mu < 4.64\times 10^{-4}$).
+- Hardened `_clip_grad_on_device` norm computation against `float32` squaring overflow across NumPy, CuPy, and Torch, pinned Python 3.9 jobs in `.github/workflows/gaussian-inference.yml` to `ubuntu-24.04`, and updated bilingual oracle inference guides (`docs/{en,cn}/guides/penalized-glm-inference.md`) and contract tests.
 
 ## Unreleased — bilingual website portal and Dashboard v1.2 integration
 
