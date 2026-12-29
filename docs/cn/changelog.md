@@ -9,7 +9,7 @@
 
 ### 修复
 
-- 修复 `fista_solver`（`statgpu/solvers/_fista.py`）在光滑目标函数上因目标值变化容差过早停止的问题：在 NumPy、CuPy 与 Torch 后端统一要求迭代步长变化与近端梯度平稳性（`L * ||coef - y_k||_2 < tol`）同时满足收敛条件，同时为非光滑惩罚与非光滑损失（如分位数回归）保留目标稳定性回退，并同步更新 `docs/cn/guides/solver-algorithms.md`。
+- 修复 `fista_solver`（`statgpu/solvers/_fista.py`）在光滑目标函数上因目标值变化容差过早停止的问题：在 NumPy、CuPy 与 Torch 后端统一要求迭代系数变化与近端梯度平稳性（`L * ||coef - y_k||_2 < tol`）同时满足收敛条件，同时为非光滑惩罚与非光滑损失（如分位数回归）保留目标稳定性回退，并同步更新 `docs/cn/guides/solver-algorithms.md`。
 - 显式指定 `solver="fista"` 时后端始终执行真正的 FISTA 求解（不切换到其他优化器），并在各 GLM 分布族、连接函数及加权拟合上达到与无惩罚 IRLS 及 `statsmodels` 一致的参数估计、标准误、置信区间与 p 值精度。
 
 ## 未发布 — 逆高斯均值裁剪、离散度与交叉验证对齐
