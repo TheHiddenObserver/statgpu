@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from statgpu.backends import _to_numpy
-from statgpu.glm_core import GammaLoss, InverseGaussianLoss, SquaredErrorLoss
+from statgpu.glm_core import GammaLoss, SquaredErrorLoss
 from statgpu.glm_core._irls import IRLSSolver
 from statgpu.linear_model import (
     GammaRegression,
@@ -429,9 +429,20 @@ def test_gpu_quick_conv_check_returns_converged_iterate_not_stale_best(
             )
             return np.round(val, 14), grad
 
+    class _RecordingL2Penalty(L2Penalty):
+        def __init__(self):
+            super().__init__(alpha=0.0)
+            self.proposals = []
+
+        def proximal(self, w, step, backend="numpy"):
+            out = super().proximal(w, step, backend=backend)
+            self.proposals.append(np.asarray(out).copy())
+            return out
+
     X, y = _glm_dataset("gamma", seed=20261040, n=180, p=3)
     X_aug = np.column_stack([X, np.ones(len(X), dtype=np.float64)])
     loss = _QuantizedPlateauGammaLoss()
+    penalty = _RecordingL2Penalty()
     init = np.zeros(X_aug.shape[1], dtype=np.float64)
     init[-1] = np.log(float(np.mean(y)))
 
@@ -459,7 +470,7 @@ def test_gpu_quick_conv_check_returns_converged_iterate_not_stale_best(
         warnings.simplefilter("error", ConvergenceWarning)
         coef, n_iter = fmod.fista_solver(
             loss,
-            L2Penalty(alpha=0.0),
+            penalty,
             X_aug,
             y,
             max_iter=1500,
@@ -473,6 +484,21 @@ def test_gpu_quick_conv_check_returns_converged_iterate_not_stale_best(
     assert last_iter >= 20
     assert last_iter % 3 != 0
     assert last_iter % 5 == 0
+    # Verify the returned iterate is the accepted converged iterate rather than
+    # the stale _coef_best_fista captured at the preceding _do_full_check.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        prior_best_coef, _ = fmod.fista_solver(
+            loss,
+            L2Penalty(alpha=0.0),
+            X_aug,
+            y,
+            max_iter=last_iter,
+            tol=1e-9,
+            init_coef=init,
+        )
+    np.testing.assert_array_equal(coef, penalty.proposals[-1])
+    assert not np.array_equal(coef, prior_best_coef)
     assert float(np.linalg.norm(GammaLoss().gradient(X_aug, y, coef))) < 5e-8
 
 
@@ -527,11 +553,7 @@ def test_benchmark_scale_fista_inference_matches_statsmodels_across_backends(
             dtype=torch.float64,
         )
         y_t = torch.as_tensor(y, dtype=torch.float64)
-        loss = (
-            InverseGaussianLoss()
-            if family == "inverse_gaussian"
-            else GeneralizedLinearModel(family=family)._resolve_loss_for_inference()
-        )
+        loss = GeneralizedLinearModel(family=family)._resolve_loss_for_inference()
         init = np.zeros(p + 1, dtype=np.float64)
         init[-1] = np.log(max(float(np.mean(y)), 1e-3))
         with warnings.catch_warnings():
