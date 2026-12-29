@@ -340,10 +340,11 @@ def _oracle_has_boundary_direction(X):
 def _oracle_pearson_dispersion(loss, X, y, params, sample_weight):
     """Pearson scale without an absolute floor on the family variance.
 
-    Gamma and Tweedie can have small, ordinary representable means. Flooring
-    their variance changes the statistical model and makes uncertainty depend
-    on response units. Work with weighted standardized residuals, retaining
-    the existing analytic-weight and n-minus-coefficients convention.
+    Gamma, Inverse Gaussian, and Tweedie can have small, ordinary representable
+    means. Flooring their variance changes the statistical model and makes
+    uncertainty depend on response units. Work with weighted standardized
+    residuals, retaining the existing analytic-weight and n-minus-coefficients
+    convention.
     """
     from statgpu.panel._covariance import _range_safe_float_product
     from statgpu.panel._diagnostics import _scaled_residual_variance
@@ -351,7 +352,12 @@ def _oracle_pearson_dispersion(loss, X, y, params, sample_weight):
     effective = (np.ones(len(y), dtype=bool) if sample_weight is None
                  else sample_weight > 0)
     mu = np.asarray(loss._mu_from_eta(X[effective] @ params), dtype=np.float64)
-    power = 2.0 if loss.name == "gamma" else loss.power
+    if loss.name == "gamma":
+        power = 2.0
+    elif loss.name == "inverse_gaussian":
+        power = 3.0
+    else:
+        power = loss.power
     variance = mu ** power
     if not np.all(np.isfinite(mu) & (mu > 0)
                   & np.isfinite(variance) & (variance > 0)):
@@ -1850,7 +1856,9 @@ class _PenalizedInferenceMixin:
                     inference_loss, X_design, y_cpu, params_active, sw_cpu,
                 )
             dispersion = None
-            if self._cov_type == "nonrobust" and self.loss in ("gamma", "tweedie"):
+            if self._cov_type == "nonrobust" and self.loss in (
+                "gamma", "inverse_gaussian", "tweedie"
+            ):
                 dispersion = _oracle_pearson_dispersion(
                     inference_loss, X_design, y_cpu, params_active, sw_cpu,
                 )
