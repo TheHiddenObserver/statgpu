@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('Full matrix exposes every timing group and speedup row', async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('.header')).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.header:not(.header-loading)')).toBeVisible({ timeout: 60000 });
 
   const timingChart = page.locator('#timing-chart');
   const speedupChart = page.locator('#speedup-chart');

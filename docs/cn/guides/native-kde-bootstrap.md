@@ -4,6 +4,8 @@
 > 最后更新：2026-10-22  
 > 切换：[English](../../en/guides/native-kde-bootstrap.md)
 
+> **版本范围：** 本指南描述尚未发布的源码变更，不包含在已发布的 0.3.0 wheel 或 sdist 中。请查看[更新日志](../changelog.md#未发布--工作区修复)确认发布状态。官网更新不代表发布了新的软件包版本。
+
 使用 `kde_bootstrap_confidence_interval` 或
 `kde_confidence_interval(method="bootstrap")` 可计算平滑密度的逐点百分位区间。
 CuPy 和 Torch 在所选设备上完成随机抽样、重采样、带宽选择、重拟合、密度及分位数

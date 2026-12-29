@@ -368,3 +368,22 @@ def test_semantic_validation_rejects_manifest_source_hash_mismatch() -> None:
 
     errors = validate_semantic(output, manifest=manifest)
     assert any("source.sha256 does not match manifest" in error for error in errors)
+
+
+def test_schema_rejects_blank_physical_env_id() -> None:
+    from dev.benchmarks.frontend_data.registry import load_manifest
+    from dev.benchmarks.generate_benchmark_data import generate, validate_against_schema
+
+    manifest = load_manifest(REPO_ROOT)
+    assert manifest is not None
+
+    for bad_value in ("", "   "):
+        output, _, _ = generate(
+            REPO_ROOT / "results",
+            deterministic=True,
+            manifest=manifest,
+        )
+        output["environments"][0]["physical_env_id"] = bad_value
+
+        errors = validate_against_schema(output)
+        assert any("physical_env_id" in error for error in errors), bad_value

@@ -1,11 +1,21 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-10-24<br>
+> Last updated: 2026-12-26<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 
 This page records user-visible changes for current and recent statgpu releases.
+
+## Unreleased — Bilingual website portal and Dashboard v1.2 integration
+
+### Added
+
+- Added the bilingual VitePress documentation portal (`docs/.vitepress/`, `docs/index.md`, `docs/{en,cn}/index.md`), GitHub-compatible heading anchors, compressed local search, assembled-site verification scripts, and side-by-side `/statgpu/` and `/` reproducible build checks.
+- Integrated `StaticJsonBenchmarkProvider` (accepting Schema `1.1.0` and `1.2.0`), hardware-group environment selection (`physical_env_id`), and benchmark-session/source provenance in Timing, Convergence, Cross-validation, and Validation views while preserving local diagnostic preview, Host CPU thread limits, and expandable overview provenance.
+- Removed committed generated dashboard bundles under `docs/assets/benchmarks/` and `frontend/public/data/` in favor of deterministic CI assembly and tracked-artifact guards; public deployment to `https://statgpu.github.io/` remains owned by `statgpu/statgpu.github.io`.
+
+## Unreleased — Local benchmark-data integration
 
 ### Fixed (2026-10-25)
 
