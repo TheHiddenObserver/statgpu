@@ -572,18 +572,18 @@ covariance with `ties="exact"` raise `NotImplementedError`.
 
 ### 8. Source map
 
-- [_cox.py](../../statgpu/survival/_cox.py): public CoxPH validation,
+- [`_cox.py`](../../statgpu/survival/_cox.py): public `CoxPH` validation,
   dispatch, fitted state, baseline output, and inference assembly.
-- [_cox_counting.py](../../statgpu/survival/_cox_counting.py): backend-native
+- [`_cox_counting.py`](../../statgpu/survival/_cox_counting.py): backend-native
   damped Newton solver, line search, and KKT verification.
-- [_risk_sets.py](../../statgpu/survival/_risk_sets.py): counting-process risk
+- [`_risk_sets.py`](../../statgpu/survival/_risk_sets.py): counting-process risk
   sets, Breslow/Efron/Exact objective, score, information, Exact DP, and
   baseline hazard.
-- [_cox_ph.py](../../statgpu/losses/_cox_ph.py): specialized ordinary
+- [`_cox_ph.py`](../../statgpu/losses/_cox_ph.py): specialized ordinary
   right-censored Breslow/Efron loss and reverse-scan moments.
-- [_cox_inference.py](../../statgpu/survival/_cox_inference.py): covariance
+- [`_cox_inference.py`](../../statgpu/survival/_cox_inference.py): covariance
   validation and backend-specific information inversion.
-- [_cox_cv.py](../../statgpu/survival/_cox_cv.py): cross-validation and
+- [`_cox_cv.py`](../../statgpu/survival/_cox_cv.py): cross-validation and
   selection/refit orchestration.
 
 ## CV preparation and transfer implementation snapshot
