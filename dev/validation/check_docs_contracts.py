@@ -128,6 +128,33 @@ def validate_links(path: Path, text: str) -> list[str]:
         if not target or target.startswith(("#",) + SKIP_SCHEMES):
             continue
 
+        if target in ("/dashboard", "/dashboard/",
+                      "/dashboard/data/benchmark_data.json",
+                      "/dashboard/data/parse_report.json",
+                      "/dashboard/data/source_inventory.json"):
+            # The independent dashboard app is assembled after VitePress.
+            # Its actual output is checked by scripts/verify-site.mjs.
+            continue
+        if target.startswith(("/en/", "/cn/")):
+            locale_root = (ROOT / "docs" / target.lstrip("/").split("/", 1)[0]).resolve()
+            resolved = (ROOT / "docs" / target.lstrip("/")).resolve()
+            try:
+                resolved.relative_to(locale_root)
+            except ValueError:
+                errors.append(
+                    f"{path.relative_to(ROOT)}: locale route escapes {locale_root.relative_to(ROOT)}: {raw_target}"
+                )
+                continue
+            if target.endswith("/"):
+                resolved = resolved / "index.md"
+            elif not resolved.suffix:
+                resolved = resolved.with_suffix(".md")
+            if not resolved.is_file():
+                errors.append(
+                    f"{path.relative_to(ROOT)}: missing locale route target "
+                    f"{raw_target!r} -> {resolved.relative_to(ROOT)}"
+                )
+            continue
         if target.startswith("/images/"):
             public_images_dir = (ROOT / "docs" / "public" / "images").resolve()
             resolved = (ROOT / "docs" / "public" / target.lstrip("/")).resolve()

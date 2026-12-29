@@ -32,7 +32,7 @@ def test_lesson_puts_principles_before_code_and_covers_decision_boundaries(local
                      'device="auto"', 'return_cpu=False', 'coef_',
                      'current-smoothing-and-spline-exceptions', '160,000,000'):
         assert contract in text
-    assert 'statgpu_benchmark_dashboard.md' in text
+    assert 'statgpu_benchmark_dashboard.md#open-dashboard' in text
     peer = 'cn' if locale == 'en' else 'en'
     assert f'](../../{peer}/guides/when-to-use-gpu.md)' in text
     for phrase in ('exact-head', 'PR #', 'physical GPU passed', 'review-clean'):
@@ -76,10 +76,12 @@ def test_cpu_lesson_runs_and_agrees_with_independent_ridge_solution(locale):
 
 
 @pytest.mark.parametrize('locale', ['en', 'cn'])
-def test_gpu_guide_is_reachable_from_readme_device_and_quickstart(locale):
+def test_gpu_guide_is_reachable_from_home_device_and_quickstart(locale):
     root = ROOT / 'docs' / locale
-    for page in ['README.md', 'getting-started/quickstart.md', 'guides/device-and-memory.md']:
+    for page in ['index.md', 'README.md', 'getting-started/quickstart.md', 'guides/device-and-memory.md']:
         assert 'when-to-use-gpu' in (root / page).read_text(encoding='utf-8')
+    assert 'when-to-use-gpu' in (ROOT / 'docs/index.md').read_text(encoding='utf-8')
+    assert f"link: '/{locale}/guides/when-to-use-gpu'" in (ROOT / 'docs/.vitepress/config.ts').read_text(encoding='utf-8')
 
 
 @pytest.mark.parametrize('name', ['gpu-work-en', 'gpu-work-cn', 'gpu-journey-en', 'gpu-journey-cn'])
@@ -122,3 +124,50 @@ def test_docs_contracts_validates_public_images_links_and_blocks_traversal():
     assert validate_links(page, '![valid](/images/gpu-work-en.svg)') == []
     for bad in ('/images/missing.svg', '/images/', '/images/.', '/images/../../en/README.md'):
         assert validate_links(page, f'![bad]({bad})'), bad
+
+
+@pytest.mark.parametrize('page,title', [
+    ('docs/index.md', 'Statistical computing, accelerated'),
+    ('docs/en/index.md', 'Statistical computing, accelerated'),
+    ('docs/cn/index.md', '让统计计算更快'),
+])
+def test_homepage_keeps_acceleration_identity_and_existing_structure(page, title):
+    text = (ROOT / page).read_text(encoding='utf-8')
+    frontmatter = text.split('---', 2)[1]
+    assert f'  text: {title}\n' in frontmatter
+    assert 'light: /images/statgpu-compute-hero-light.jpg' in frontmatter
+    assert 'dark: /images/statgpu-compute-hero.webp' in frontmatter
+    assert frontmatter.count('    - theme:') == 3
+    assert frontmatter.count('  - title:') == 3
+    assert 'home-content' not in text
+    assert 'gpu-overview.svg' not in text
+    assert text.count('when-to-use-gpu.md') == 1
+    if page == 'docs/cn/index.md':
+        assert '多种回归模型支持 R 风格的公式输入' in frontmatter
+        assert '潜在优势' in frontmatter
+    else:
+        assert 'R-style formula input supported by multiple regression models' in frontmatter
+        assert 'potential GPU benefits' in frontmatter
+        english = (ROOT / 'docs/en/index.md').read_text(encoding='utf-8').split('---', 2)[1]
+        assert frontmatter.split('features:\n')[1] == english.split('features:\n')[1]
+
+
+@pytest.mark.parametrize('page', ['docs/index.md', 'docs/en/index.md', 'docs/cn/index.md'])
+def test_homepage_task_order_formula_target_and_public_contact(page):
+    text = (ROOT / page).read_text(encoding='utf-8')
+    rows = [line for line in text.splitlines() if re.match(r'\| [1-5]\. ', line)]
+    assert len(rows) == 5
+    assert [int(line[2]) for line in rows] == [1, 2, 3, 4, 5]
+    assert 'models/README.md' in rows[0]
+    assert 'when-to-use-gpu.md' in rows[1]
+    assert '<br>' in rows[1] and 'device-and-memory.md' in rows[1]
+    assert 'getting-started/quickstart.md' in rows[2]
+    assert 'reference/linear-model-api.md#formula-inputs' in rows[2]
+    assert 'cross-validation.md' in rows[3]
+    assert 'inference-modes.md' in rows[4] and 'inference-api.md' in rows[4]
+    assert '](en/usage.md)' not in text and '](usage.md)' not in text
+    assert 'https://github.com/TheHiddenObserver/statgpu/issues' in text
+    assert 'https://github.com/TheHiddenObserver/statgpu/blob/master/CONTRIBUTING.md' in text
+    assert '[linziqian@fzu.edu.cn](mailto:linziqian@fzu.edu.cn)' in text
+    assert re.findall(r'mailto:([^)]*)', text) == ['linziqian@fzu.edu.cn']
+    assert not re.search(r'^## (?:Acknowledg|致谢)', text, re.M)

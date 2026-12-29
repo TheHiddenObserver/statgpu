@@ -34,6 +34,10 @@ export interface Environment {
   gpu: string;
   cpu: string;
   host?: string;
+  /** Stable UI grouping key for benchmark sessions in the same hardware class. */
+  physical_env_id?: string;
+  /** Session environment IDs represented by this UI-level environment. */
+  member_env_ids?: string[];
 }
 
 export interface Category {
@@ -66,7 +70,7 @@ export interface Comparison {
 
 export interface Run {
   run_id: string;
-  benchmark_session_id?: string;
+  benchmark_session_id?: string | null;
   env_id: string;
   category_ids: string[];
   model_id: string;
@@ -78,8 +82,8 @@ export interface Run {
   comparison_id: string;
   case_id: string;
   method_config_id: string;
-  variant?: string;
-  implementation?: string;
+  variant?: string | null;
+  implementation?: string | null;
   parameters?: Record<string, unknown>;
   replicate?: { n_runs: number; seed_count?: number; n_failed?: number };
   framework: string;
@@ -331,14 +335,15 @@ export interface SourceCatalogEntry {
   rule_id: string | null;
 }
 
-/** Audited source inventory v2 */
+/** Audited source inventory v2 (canonical full catalog or diagnostic-only). */
 export interface SourceInventory {
   inventory_version: '2.0';
   catalog_version: string;
-  catalog_digest: string;
-  catalog_policy_digest: string;
-  coverage_matrix_version: string;
-  coverage_matrix_digest: string;
+  /** Present in canonical catalog inventories; omitted in diagnostic-only v2 outputs. */
+  catalog_digest?: string;
+  catalog_policy_digest?: string;
+  coverage_matrix_version?: string;
+  coverage_matrix_digest?: string;
   generation_id: string;
   discovered_json_artifacts: number;
   classified_candidate_sources: number;
@@ -349,8 +354,8 @@ export interface SourceInventory {
   eligible_unregistered_sources: number;
   not_canonical_ready_sources: number;
   historical_or_excluded_sources: number;
-  superseded_or_duplicate_sources: number;
-  unrelated_json_artifacts: number;
+  superseded_or_duplicate_sources?: number;
+  unrelated_json_artifacts?: number;
   unclassified_artifacts: number;
   catalog_entries: SourceCatalogEntry[];
   coverage_status_counts: Record<string, number>;
