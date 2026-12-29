@@ -2,6 +2,12 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — smooth-objective FISTA convergence and inference accuracy
+
+- Removed premature objective-stability early stopping on smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`) and required proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch backends, while preserving the stability fallback for non-smooth penalties and non-smooth losses (such as quantile).
+- Kept explicit `solver="fista"` GLM fits executing FISTA without substituting IRLS while reaching inference-grade parameter, standard error, covariance, and p-value accuracy across ordinary GLM families, typed wrappers, weighted fits, and CPU/GPU backends.
+- Updated the `statgpu/solvers/_fista.py` dependency digest in `dev/benchmarks/full_coverage_manifest.json` and added cross-family and multi-backend regression coverage in `dev/tests/test_fista_smooth_inference_contract.py`.
+
 ## Unreleased — bilingual website portal and Dashboard v1.2 integration
 
 - Added the bilingual VitePress documentation portal (`docs/.vitepress/`, `docs/index.md`, `docs/{en,cn}/index.md`), GitHub-compatible heading anchors, compressed local search, assembled-site verification scripts, and reproducible `/statgpu/` + `/` build gates.

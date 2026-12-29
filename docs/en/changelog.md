@@ -7,6 +7,13 @@
 
 This page records user-visible changes for current and recent statgpu releases.
 
+## Unreleased — Smooth-objective FISTA convergence and GLM inference accuracy
+
+### Fixed
+
+- Fixed premature objective-stability early stopping for smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`), requiring proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch while keeping the stability fallback for non-smooth penalties and non-smooth losses.
+- Explicit `solver="fista"` GLM fits continue executing pure FISTA without switching optimizers and now match unpenalized IRLS and `statsmodels` parameters, standard errors, confidence intervals, and p-values across GLM families, links, and analytic weights.
+
 ## Unreleased — Bilingual website portal and Dashboard v1.2 integration
 
 ### Added
