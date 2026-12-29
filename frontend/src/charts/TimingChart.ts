@@ -139,18 +139,19 @@ export function formatGroupLabel(run: Run, focused: boolean, includeScale = fals
   const model = `${formatModelName(run.model_id)}${variant}${detail}`;
   const penalty = run.penalty && run.penalty !== 'none' ? run.penalty : null;
   const solver = run.solver_display ?? run.solver ?? 'unknown';
+  const provenance = `Session: ${run.benchmark_session_id ?? run.env_id} · Source: ${run.source.file}`;
 
   if (focused) {
     const solverPart = run.solver === 'auto' || run.solver_kind === 'dispatch'
       ? null
       : solver;
-    return [model, penalty, solverPart, includeScale ? run.scale.label : null]
+    return [model, penalty, solverPart, includeScale ? run.scale.label : null, provenance]
       .filter(Boolean)
       .join(' · ');
   }
 
   const firstLine = [model, penalty].filter(Boolean).join(' · ');
-  return `${firstLine}\n${solver} · ${run.scale.label}`;
+  return `${firstLine}\n${solver} · ${run.scale.label}\n${provenance}`;
 }
 
 /** Escape every data-derived text fragment at the HTML tooltip boundary. */
@@ -165,10 +166,15 @@ type TimingTooltipItem = {
   value: number | null;
   color: string;
   axisValueLabel?: string;
+  dataIndex?: number;
 };
 
-export function formatTimingTooltip(params: TimingTooltipItem[]): string {
-  const label = params[0]?.axisValueLabel;
+export function formatTimingTooltip(params: TimingTooltipItem[], categories?: string[]): string {
+  // Resolve the complete category when available rather than a possibly shortened axis label.
+  const first = params[0];
+  const label = categories && first?.dataIndex !== undefined
+    ? categories[first.dataIndex]
+    : first?.axisValueLabel;
   const heading = label
     ? `<b>${escapeTooltipText(label.replace(/\n/g, ' · '))}</b><br/>`
     : '';
@@ -342,10 +348,13 @@ export function renderTimingChart(
       },
       tooltip: {
         trigger: 'axis',
+        confine: true,
+        extraCssText: 'max-width: calc(100% - 24px); white-space: normal; overflow-wrap: anywhere;',
         backgroundColor: CHART_STYLE.tooltipBackground,
         borderWidth: 0,
         textStyle: { color: '#fff' },
-        formatter: formatTimingTooltip,
+        formatter: (params: TimingTooltipItem[]) =>
+          `<div class="timing-tooltip">${formatTimingTooltip(params, categories)}</div>`,
       },
       legend: {
         bottom: 2,

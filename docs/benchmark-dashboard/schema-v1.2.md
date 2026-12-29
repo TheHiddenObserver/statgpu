@@ -3,7 +3,7 @@
 ## Compatibility and scope
 
 The shared JSON Schema, TypeScript types, and loader accept `1.1.0` and `1.2.0`.
-Existing committed v1.1 bundles do not change. Unsupported versions are rejected.
+Existing v1.1 bundle semantics do not change. Unsupported versions are rejected.
 Version 1.1 cannot contain the new operation/evidence fields or zero-feature scales.
 
 The standalone `statgpu-benchmark-update-preview-v1` artifact is a different,
@@ -67,7 +67,8 @@ An operation run carries `evidence` with:
 - effective `performance_eligible` and `canonical_dashboard_ready` booleans;
 - separate `machine_verified_exclusivity` boolean and optional operator statement;
 - optional unchanged `raw_performance_eligible`, distinct from effective eligibility;
-- raw JSON pointer, source commit, optional source fingerprint and CPU-thread details;
+- raw JSON pointer, source commit, optional source fingerprint and CPU-thread details
+  (`cpu_threads_requested`, `cpu_threads_observed`, and optional `cpu_threads_observed_torch`);
 - optional evidence-error strings.
 
 An operator statement must not change machine exclusivity or effective performance
