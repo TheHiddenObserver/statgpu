@@ -214,7 +214,7 @@ $$
  =\operatorname{logaddexp}\!\left(
    \log Z_r^{(q-1)},
    \eta_q+\log Z_{r-1}^{(q-1)}
- \right),
+ \right).
 $$
 
 The same update also carries the normalized first and second moments of the
@@ -338,9 +338,9 @@ retained.
 The Torch CUDA channel-wise scan is a narrowly gated optimization. It is
 eligible only for at least 2,048 rows and when a scanned moment tensor has
 at most 64 channels. The row and channel gates are controlled by
-**STATGPU_TORCH_EXACT_SCAN_MIN_ROWS** and
-**STATGPU_TORCH_EXACT_SCAN_MAX_CHANNELS**; **STATGPU_TORCH_EXACT_SCAN_STRATEGY**
-accepts auto, native, or channelwise. The auto strategy enables the channel-wise
+`STATGPU_TORCH_EXACT_SCAN_MIN_ROWS` and
+`STATGPU_TORCH_EXACT_SCAN_MAX_CHANNELS`; `STATGPU_TORCH_EXACT_SCAN_STRATEGY`
+accepts `"auto"`, `"native"`, or `"channelwise"`. The `"auto"` strategy enables the channel-wise
 scan only for the benchmarked Torch 2.0 + Pascal/P100 combination; other
 configurations keep the native scan. Its extra workspace is included in the
 nested-DP memory check. If that workspace does not fit, the nested algorithm
@@ -356,7 +356,7 @@ array backend.
 
 ### 5. Penalized Newton optimization
 
-The public **CoxPH** estimator uses L2 penalty $\lambda$ on the summed
+The public `CoxPH` estimator uses L2 penalty $\lambda$ on the summed
 partial log-likelihood scale:
 
 $$
@@ -414,7 +414,7 @@ r_{\mathrm{KKT}}
 r_{\mathrm{KKT}}\le\texttt{tol}.
 $$
 
-A small coefficient step or reaching **max_iter** is not, by itself, a
+A small coefficient step or reaching `max_iter` is not, by itself, a
 convergence certificate.
 
 ### 6. Where GPU parallelism occurs
@@ -425,51 +425,56 @@ evaluation.
 
 1. **Ordinary right-censored, unstratified Breslow/Efron fits.** When there is
    no delayed entry, no explicit stratum or subject label, and
-   **cov_type="nonrobust"**, **CoxPH** can use the specialized
-   **CoxPartialLikelihoodLoss** path. It sorts the observations once and obtains
+   `cov_type="nonrobust"`, `CoxPH` can use the specialized
+   `CoxPartialLikelihoodLoss` path. It sorts the observations once and obtains
    risk-set denominators and weighted covariate moments from stable reverse
    cumulative sums. Efron event contributions are grouped and accumulated by
    failure time. The sorted state is reused across Newton iterations.
 
 2. **General counting-process Breslow/Efron fits.** Failure groups are formed
-   within strata, and each dense batch contains failure times from one stratum.
-   For group $k$, let $(s_k,t_k)$ denote its stratum and failure time. For a
-   batch of $G$ groups, define the risk and event masks
+   within strata, and each dense batch contains failure times from one stratum
+   of size $n_s$. For group $k$, let $(s_k,t_k)$ denote its stratum and failure
+   time. For a batch of $G$ groups inside stratum $s_k$, define the per-stratum
+   risk and event masks
 
    $$
    M_{ki}=\mathbf{1}\{a_i<t_k\le b_i,\ s_i=s_k\},
    \qquad
    E_{ki}=\mathbf{1}\{\delta_i=1,\ b_i=t_k,\ s_i=s_k\},
-   \qquad M,E\in\{0,1\}^{G\times n}.
+   \qquad M,E\in\{0,1\}^{G\times n_s}.
    $$
 
    Let $D_k=\{i:E_{ki}=1\}$ and
-   $d_k=|D_k|=\sum_{i=1}^n E_{ki}$.
+   $d_k=|D_k|=\sum_{i:\,s_i=s_k} E_{ki}$.
 
    The mask is a computational representation of risk-set membership, not an
    additional model parameter. Each row represents one stratum/failure-time
-   group; each column represents one observation. The GPU reduces along the
-   observation axis to compute
+   group; each column represents one observation in that stratum. On GPU
+   backends (`cupy` and `torch`), the reduction runs along the observation axis
+   to compute
 
    $$
-   S_k^{(m)}=\sum_{i=1}^n M_{ki}w_ix_i^{\otimes m},
+   S_k^{(m)}=\sum_{i:\,s_i=s_k} M_{ki}w_ix_i^{\otimes m},
    \qquad
-   F_k^{(m)}=\sum_{i=1}^n E_{ki}w_ix_i^{\otimes m},
+   F_k^{(m)}=\sum_{i:\,s_i=s_k} E_{ki}w_ix_i^{\otimes m},
    \qquad m=0,1,2.
    $$
 
-   These are batched row reductions and matrix contractions, not independent
-   Python loops over failure times. If a dense batch would exceed
-   **STATGPU_COX_GROUP_MAX_BYTES** (512 MiB by default), the implementation
-   streams observations in bounded chunks and accumulates the same moments on
-   the selected backend.
+   These are batched row reductions and matrix contractions rather than
+   per-failure-time Python loops. `STATGPU_COX_GROUP_MAX_BYTES` (512 MiB by
+   default) first caps the failure-group batch size $G$ so each dense
+   $G\times n_s$ batch fits within the configured ceiling; only when even a
+   single failure group exceeds `STATGPU_COX_GROUP_MAX_BYTES` does the GPU
+   engine switch to bounded row-chunk streaming to accumulate the same moments
+   on the selected backend. On NumPy, the counting-process engine uses a
+   per-failure-time BLAS loop without materializing dense $G\times n_s$ masks.
 
 3. **Exact ties.** The elementary-symmetric recurrence is the required
    dependency. The implementation vectorizes updates over subset sizes and,
    where applicable, batches failure groups. For ordinary right-censored data,
    nested risk sets permit the shared prefix DP described above. Workspace
-   limits **STATGPU_EXACT_NESTED_MAX_BYTES** and
-   **STATGPU_EXACT_BATCH_MAX_BYTES** (512 MiB by default) select a bounded
+   limits `STATGPU_EXACT_NESTED_MAX_BYTES` and
+   `STATGPU_EXACT_BATCH_MAX_BYTES` (512 MiB by default) select a bounded
    alternative when a larger temporary state would exceed the configured
    ceiling.
 
@@ -482,7 +487,7 @@ For numerical stability, covariates are centered within strata in the general
 counting-process engine; this does not change the partial likelihood because a
 common covariate shift cancels within each stratum's event/risk-set comparison.
 Risk-set exponentials use local shifts. The general Exact DP uses normalized
-moments and log-space **logaddexp** updates; the nested prefix path uses
+moments and log-space `logaddexp` updates; the nested prefix path uses
 per-stratum shifted weights and is guarded by the numerical bounds above.
 Workspace ceilings limit the corresponding temporary arrays, not the total
 memory of a fit. These are algorithmic memory fallbacks;
@@ -507,7 +512,7 @@ $$
 For ordinary right-censored rows, each stratum's risk sets are nested. The
 implementation sorts stop times in decreasing order and obtains all event-time
 denominators from one log-risk prefix scan. NumPy uses
-**logaddexp.accumulate**, Torch uses **logcumsumexp**, and CuPy uses a shifted
+`logaddexp.accumulate`, Torch uses `logcumsumexp`, and CuPy uses a shifted
 cumulative sum when the centered predictor range is at most 500. Delayed
 entry breaks the prefix structure; extreme CuPy predictor ranges also retain
 the stable backend-native per-failure-group calculation.
@@ -534,7 +539,11 @@ r_{ik}
  \right)(x_i-\bar x_k).
 $$
 
-Aggregate repeated rows within each independent subject or cluster $c$,
+Unit aggregation depends on `cov_type`: `cov_type="cluster"` aggregates by the
+required `cluster` identifier, whereas `cov_type="hc0"` and `cov_type="hc1"`
+aggregate by `subject_id` when supplied and treat each row as its own
+independent unit otherwise (a `cluster` argument does not regroup HC0/HC1).
+With $n_{\mathrm{units}}$ independent units $c$,
 
 $$
 u_c=\sum_{i\in c}\sum_k r_{ik},
@@ -542,16 +551,24 @@ u_c=\sum_{i\in c}\sum_k r_{ik},
 B=\sum_c u_cu_c^\top.
 $$
 
-When neither identifier is supplied, each row is its own independent unit.
-The sandwich covariance is
+For `cov_type="hc0"` and `cov_type="cluster"` (requiring
+$n_{\mathrm{units}}\ge 2$), the sandwich covariance is
 
 $$
 \widehat{\operatorname{Var}}_{\mathrm{robust}}(\widehat\beta)
  =A^{-1}BA^{-1}.
 $$
 
+For `cov_type="hc1"` (requiring $n_{\mathrm{units}}>p$), the finite-unit
+correction scales the meat by $n_{\mathrm{units}}/(n_{\mathrm{units}}-p)$:
+
+$$
+\widehat{\operatorname{Var}}_{\mathrm{HC1}}(\widehat\beta)
+ =\frac{n_{\mathrm{units}}}{n_{\mathrm{units}}-p}A^{-1}BA^{-1}.
+$$
+
 Exact ties currently support model-based covariance only; HC0, HC1, and cluster
-covariance with **ties="exact"** raise **NotImplementedError**.
+covariance with `ties="exact"` raise `NotImplementedError`.
 
 ### 8. Source map
 
@@ -584,16 +601,16 @@ cache.
 A target-preparation count represents one complete time/event metadata
 preparation. Each preparation copies two
 actual target vectors, so
-**candidate_target_host_vector_transfer_count** is twice
-**candidate_target_host_transfer_count**. The corresponding per-call counters
+`candidate_target_host_vector_transfer_count` is twice
+`candidate_target_host_transfer_count`. The corresponding per-call counters
 reset to zero on a selection-cache hit, while selection-origin fields are
 retained and current-request/final-refit device fields are updated. These
 counters do not rule out input host transfer or work in the final refit.
 
 ## Historical external validation
 
-The maintained R comparison uses R 4.4.1 with **survival** 3.8.9 and aligns tie
-handling, Newton **max_iter=80**, and **tol=1e-8**. At $n=3000$, $p=10$, the
+The maintained R comparison uses R 4.4.1 with `survival` 3.8.9 and aligns tie
+handling, Newton `max_iter=80`, and `tol=1e-8`. At $n=3000$, $p=10$, the
 Breslow and Efron comparisons use 3,000 independent HC1 units and 120 cluster
 units. The maximum StatGPU-versus-R coefficient/SE/p-value differences were
 $5.55\times10^{-16}/1.39\times10^{-16}/8.00\times10^{-19}$ for HC1 and
@@ -602,8 +619,8 @@ covariance.
 
 Machine-readable R comparison artifacts:
 
-- results/benchmark_frontend_sources/coxph_robust_inference_breslow_pr80_20260729_schema11.json;
-- results/benchmark_frontend_sources/coxph_robust_inference_efron_pr80_20260729_schema11.json.
+- `results/benchmark_frontend_sources/coxph_robust_inference_breslow_pr80_20260729_schema11.json`;
+- `results/benchmark_frontend_sources/coxph_robust_inference_efron_pr80_20260729_schema11.json`.
 
 These are fixed-source, shape-specific comparisons, not universal accuracy or
 performance guarantees. Exact-tie and performance conclusions remain tied to
@@ -614,8 +631,8 @@ their dedicated artifacts listed in [the PR80 review record](../reviews/pr80_rev
 A stable [published GPU validation record](https://gist.github.com/TheHiddenObserver/ebbb7f2401f45b124069a30d3510c139)
 ([raw JSON](https://gist.githubusercontent.com/TheHiddenObserver/ebbb7f2401f45b124069a30d3510c139/raw/pr80_final_gpu_suite_schema3.json))
 is pinned to source commit
-a726937a39eb0ed5a370dd03362884b63a9e9818, with artifact SHA-256
-e01ad0bfec238d06167caeef9955e92b6cf84eea4ccc69a3056eb794ded6eccb.
+`a726937a39eb0ed5a370dd03362884b63a9e9818`, with artifact SHA-256
+`e01ad0bfec238d06167caeef9955e92b6cf84eea4ccc69a3056eb794ded6eccb`.
 
 The record certifies numerical agreement, device ownership, and error
 boundaries only for its recorded source and runtime environment. It is not a

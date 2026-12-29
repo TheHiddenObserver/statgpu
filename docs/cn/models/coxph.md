@@ -638,7 +638,7 @@ x_i^\top\beta-
 $$
 
 删失记录没有单独的事件项，但在退出观察前仍会进入风险集，因此也会影响估计。
-当 L2 惩罚参数为 $\lambda$ 时，CoxPH 最大化总和尺度的目标函数
+当 L2 惩罚参数为 $\lambda$ 时，`CoxPH` 最大化总和尺度的目标函数
 
 $$
 Q_\lambda(\beta)=\ell(\beta)-\lambda\|\beta\|_2^2,
@@ -709,10 +709,10 @@ $$
 而不是显式枚举所有子集；其计算和内存开销仍会随风险集规模、最大并列事件数及特征数增加。
 
 三种方法均遵循相同的 $(a_i,b_i]$ 风险集约定，并在各层内分别计算。
-**CoxPH** 和 **CoxPHCV** 的分层、受试者及聚类标签均应为一维向量。
+`CoxPH` 和 `CoxPHCV` 的分层、受试者及聚类标签均应为一维向量。
 临时工作区超过配置上限时，所选后端会改用内存需求更低的算法，而不会静默切换到 CPU。
-**STATGPU_EXACT_NESTED_MAX_BYTES**、**STATGPU_EXACT_BATCH_MAX_BYTES** 和
-**STATGPU_COX_GROUP_MAX_BYTES** 的默认值均为 512 MiB，限制的是各自的临时工作区，
+`STATGPU_EXACT_NESTED_MAX_BYTES`、`STATGPU_EXACT_BATCH_MAX_BYTES` 和
+`STATGPU_COX_GROUP_MAX_BYTES` 的默认值均为 512 MiB，限制的是各自的临时工作区，
 而不是整个拟合过程的总内存。
 
 得分与观测信息矩阵的公式、Exact 动态规划递推，以及这些计算如何映射到 GPU，
@@ -766,16 +766,16 @@ $$
 线搜索失败时不会接受试探步的系数。随后仍会检查最终归一化 KKT 残差：
 只有残差不超过 `tol`，才报告收敛；否则
 `termination_reason_="line_search_failed"`。系数变化较小或达到
-**max_iter** 本身都不能证明模型已经收敛。可结合以下字段判断拟合状态：
+`max_iter` 本身都不能证明模型已经收敛。可结合以下字段判断拟合状态：
 
 | 字段 | 如何解读 |
 |---|---|
-| **converged_** | 最终参数是否通过收敛检查。 |
-| **termination_reason_** | 汇总后的停止状态：**kkt_converged**、**line_search_failed** 或 **stalled_with_large_kkt**。 |
-| **optimization_stop_reason_** | 求解器原始停止原因，包括 **max_iter**；警告信息也会报告此值。 |
-| **n_iter_** | 实际迭代次数。 |
-| **final_kkt_inf_** | 最终 KKT 残差的无穷范数。 |
-| **final_kkt_normalized_** | 归一化后的最终 KKT 残差，用于核对收敛判定。 |
+| `converged_` | 最终参数是否通过收敛检查。 |
+| `termination_reason_` | 汇总后的停止状态：`"kkt_converged"`、`"line_search_failed"` 或 `"stalled_with_large_kkt"`。 |
+| `optimization_stop_reason_` | 求解器原始停止原因，包括 `"max_iter"`；警告信息也会报告此值。 |
+| `n_iter_` | 实际迭代次数。 |
+| `final_kkt_inf_` | 最终 KKT 残差的无穷范数。 |
+| `final_kkt_normalized_` | 归一化后的最终 KKT 残差，用于核对收敛判定。 |
 
 似然、梯度、Hessian 矩阵、协方差、基线风险和收敛状态均根据最终系数重新计算。
 
@@ -835,8 +835,8 @@ model.summary()
 固定惩罚强度协方差，不能把两者混为一谈。
 
 **重复记录与独立单元。** Breslow 和 Efron 系数拟合的稳健推断均由 StatGPU 直接计算计数过程
-鞅得分残差，不依赖 `statsmodels`。残差及其 meat 矩阵采用 Breslow 基线风险约定；
-即使系数估计使用 Efron ties，也不改变这一残差定义。计算 HC0/HC1 时，同一受试者的重复行
+鞅得分残差，不依赖 `statsmodels`。残差及其中间矩阵采用 Breslow 基线风险约定；
+即使系数估计使用 `ties="efron"`（Efron 并列事件处理），也不改变这一残差定义。计算 HC0/HC1 时，同一受试者的重复行
 先按 `subject_id` 汇总，再形成三明治协方差的中间矩阵；聚类稳健协方差则按 `cluster` 汇总。
 因此，独立单元数取决于受试者或聚类的数量，不能简单用数据行数代替。
 

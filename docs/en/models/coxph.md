@@ -659,7 +659,7 @@ x_i^\top\beta-
 $$
 
 Censored records have no event term, but contribute to risk sets until they
-leave observation. With L2 penalty $\lambda$, CoxPH maximizes the summed
+leave observation. With L2 penalty $\lambda$, `CoxPH` maximizes the summed
 objective
 
 $$
@@ -735,12 +735,12 @@ enumeration; their computational cost still grows with the risk-set size,
 maximum tied-event count, and feature count.
 
 All three methods use the same $(a_i,b_i]$ risk-set convention and compute
-each stratum separately. **CoxPH** and **CoxPHCV** accept one-dimensional
+each stratum separately. `CoxPH` and `CoxPHCV` accept one-dimensional
 stratum, subject, and cluster labels. When a temporary workspace exceeds its
 configured limit, the selected backend uses a lower-memory algorithm rather
 than silently switching to CPU. The 512 MiB defaults of
-**STATGPU_EXACT_NESTED_MAX_BYTES**, **STATGPU_EXACT_BATCH_MAX_BYTES**, and
-**STATGPU_COX_GROUP_MAX_BYTES** limit their respective temporary workspaces,
+`STATGPU_EXACT_NESTED_MAX_BYTES`, `STATGPU_EXACT_BATCH_MAX_BYTES`, and
+`STATGPU_COX_GROUP_MAX_BYTES` limit their respective temporary workspaces,
 not the total memory used by a fit.
 
 For the score and observed-information formulas, the Exact-tie recurrence,
@@ -795,20 +795,20 @@ A failed line search does not accept its trial coefficients. StatGPU still
 checks the final normalized KKT residual: the fit is reported as converged only
 if that residual is at most `tol`; otherwise
 `termination_reason_="line_search_failed"`. A small coefficient step or
-reaching **max_iter** alone is not a convergence certificate. Public fitted-state fields include:
+reaching `max_iter` alone is not a convergence certificate. Public fitted-state fields include:
 
-- **converged_**;
-- **termination_reason_**;
-- **optimization_stop_reason_**;
-- **n_iter_**;
-- **final_kkt_inf_**;
-- **final_kkt_normalized_**.
+- `converged_`;
+- `termination_reason_`;
+- `optimization_stop_reason_`;
+- `n_iter_`;
+- `final_kkt_inf_`;
+- `final_kkt_normalized_`.
 
 The likelihood, gradient, Hessian, covariance, baseline hazard, and public
 convergence state are evaluated from the final coefficient vector.
-**termination_reason_** is one of **kkt_converged**,
-**line_search_failed**, or **stalled_with_large_kkt**. **optimization_stop_reason_**
-preserves the raw solver exit, including **max_iter**; warnings also report
+`termination_reason_` is one of `"kkt_converged"`,
+`"line_search_failed"`, or `"stalled_with_large_kkt"`. `optimization_stop_reason_`
+preserves the raw solver exit, including `"max_iter"`; warnings also report
 this raw reason.
 
 ## Penalty Scaling and Penalized Inference
