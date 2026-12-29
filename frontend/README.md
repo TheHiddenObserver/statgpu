@@ -77,7 +77,7 @@ semantics. See the [provider contract](../docs/benchmark-dashboard/provider-cont
 
 - Node.js 24.13.0 and npm 11.6.2 (pinned by the repository).
 - Python 3.9 or 3.11.
-- Python test packages: `pytest` and `jsonschema`.
+- Python test packages: `pytest` and `jsonschema[format]`.
 
 ## Development
 
@@ -107,8 +107,8 @@ First install dependencies and generate the benchmark bundle using
 [Development](#development), then run from the repository root:
 
 ```bash
-python -m pip install -U pytest jsonschema
-pytest \
+python -m pip install -U pytest 'jsonschema[format]'
+python -m pytest \
   dev/tests/test_benchmark_frontend_data.py \
   dev/tests/test_benchmark_catalog.py \
   dev/tests/test_benchmark_inventory_v2.py \

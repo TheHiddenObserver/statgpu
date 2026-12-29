@@ -33,8 +33,8 @@ PYCOUNTS
 Use the prerequisites in the [frontend README](../README.md#requirements). Run commands from the repository root unless shown otherwise.
 
 ```bash
-python -m pip install -U pytest jsonschema
-pytest \
+python -m pip install -U pytest 'jsonschema[format]'
+python -m pytest \
   dev/tests/test_benchmark_frontend_data.py \
   dev/tests/test_benchmark_catalog.py \
   dev/tests/test_benchmark_inventory_v2.py \
