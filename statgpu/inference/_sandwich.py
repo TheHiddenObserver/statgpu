@@ -459,18 +459,22 @@ def _default_dispersion(
         else:
             mu = xp.exp(X @ coef)  # log link default
         # Variance function V(mu) per family
-        if name == "gamma":
-            V = mu ** 2
-        elif name == "inverse_gaussian":
-            V = mu ** 3
-        elif name == "tweedie":
-            p = getattr(loss, 'power', 1.5)
-            V = mu ** p
+        if name == "inverse_gaussian":
+            # Avoid flooring V(mu) = mu^3 at 1e-10, which severely
+            # underestimates dispersion for valid means mu < 4.64e-4.
+            std_resid = (y - mu) / (mu * xp.sqrt(mu))
+            pearson_terms = std_resid * std_resid
         else:
-            return 1.0
-        resid_sq = (y - mu) ** 2
-        from statgpu.backends._utils import xp_maximum
-        pearson_terms = resid_sq / xp_maximum(V, 1e-10, xp)
+            if name == "gamma":
+                V = mu ** 2
+            elif name == "tweedie":
+                p = getattr(loss, 'power', 1.5)
+                V = mu ** p
+            else:
+                return 1.0
+            resid_sq = (y - mu) ** 2
+            from statgpu.backends._utils import xp_maximum
+            pearson_terms = resid_sq / xp_maximum(V, 1e-10, xp)
         if sample_weight is not None:
             pearson_terms = pearson_terms * sample_weight
         pearson = float(xp.sum(pearson_terms))

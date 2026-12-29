@@ -58,8 +58,9 @@ _ETA_CLIP_LOGISTIC = 500.0      # Logistic (sigmoid saturates, safe range)
 _MU_LO = 1e-10                  # Standard lower bound for mu
 _MU_LO_TWEEDIE = 1e-3           # Tweedie lower bound
 _MU_HI_TWEEDIE = 1e4            # Tweedie upper bound
-_MU_LO_INVGAUSS = 1e-10         # Inverse Gaussian lower bound
-_MU_HI_INVGAUSS = 1e3           # Inverse Gaussian upper bound
+_MU_LO_INVGAUSS = 1e-10         # Inverse Gaussian lower bound (float64)
+_MU_LO_INVGAUSS_F32 = 1e-6      # Inverse Gaussian lower bound (float32)
+_MU_HI_INVGAUSS = 1e6           # Inverse Gaussian upper bound
 _MU_LO_NB = 1e-300              # Negative binomial lower bound
 
 # Default loss parameters (must match loss object defaults)
@@ -1066,21 +1067,25 @@ def _val_gamma(eta, y, **_):
     return y / mu_c + xp.log(mu_c)
 
 # --- Inverse Gaussian ---
+def _invgauss_mu_lo(eta):
+    dtype = getattr(eta, "dtype", None)
+    if dtype is not None and str(dtype) in ("float32", "torch.float32"):
+        return _MU_LO_INVGAUSS_F32
+    return _MU_LO_INVGAUSS
+
+
 def _res_invgauss(eta, y, **_):
     xp = _get_xp(eta)
     mu = xp.exp(_safe_clip(eta, -_ETA_CLIP_STANDARD, _ETA_CLIP_STANDARD))
-    # Clip mu^2 (not mu) to avoid denom as small as 1e-20 when mu ~ 1e-10
-    mu_sq_c = _safe_clip(mu * mu, _MU_LO, None)
-    return (mu - y) / mu_sq_c
+    mu_c = _safe_clip(mu, _invgauss_mu_lo(eta), _MU_HI_INVGAUSS)
+    return (mu_c - y) / (mu_c * mu_c)
 
 def _val_invgauss(eta, y, **_):
     # Inverse Gaussian loss: y/(2*mu^2) - 1/mu
     xp = _get_xp(eta)
     mu = xp.exp(_safe_clip(eta, -_ETA_CLIP_STANDARD, _ETA_CLIP_STANDARD))
-    # Clip mu^2 (not mu) to match _ps_inverse_gaussian: denom >= 2e-10
-    mu_sq_c = _safe_clip(mu * mu, _MU_LO, None)
-    mu_c = _safe_clip(mu, _MU_LO, None)
-    return y / (2.0 * mu_sq_c) - 1.0 / mu_c
+    mu_c = _safe_clip(mu, _invgauss_mu_lo(eta), _MU_HI_INVGAUSS)
+    return y / (2.0 * mu_c * mu_c) - 1.0 / mu_c
 
 # --- Negative Binomial ---
 def _res_nb(eta, y, alpha=_NB_ALPHA_DEFAULT, **_):

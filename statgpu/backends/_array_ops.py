@@ -438,24 +438,38 @@ def _clip_grad_on_device(grad, coef_old, backend):
         return grad
     if backend == "torch":
         import torch
-        gn_sq = torch.sum(grad ** 2)
+        if grad.numel() == 0:
+            return grad
+        max_abs = torch.max(torch.abs(grad))
+        safe_scale = torch.where(
+            max_abs > 0,
+            max_abs,
+            torch.ones_like(max_abs),
+        )
+        scaled = grad / safe_scale
+        gn = max_abs * torch.sqrt(torch.sum(scaled * scaled))
         coef_abs = torch.sum(torch.abs(coef_old))
         gmax = coef_abs * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR
         gmax = torch.clamp(gmax, min=_GRAD_CLIP_MAX)
         scale = torch.where(
-            gn_sq > gmax * gmax,
-            gmax / torch.sqrt(gn_sq + 1e-30),
+            gn > gmax,
+            gmax / torch.clamp(gn, min=1e-30),
             torch.ones(1, device=grad.device, dtype=grad.dtype),
         )
         return grad * scale
     import cupy as cp
-    gn_sq = cp.sum(grad ** 2)
+    if grad.size == 0:
+        return grad
+    max_abs = cp.max(cp.abs(grad))
+    safe_scale = cp.where(max_abs > 0, max_abs, cp.ones_like(max_abs))
+    scaled = grad / safe_scale
+    gn = max_abs * cp.sqrt(cp.sum(scaled * scaled))
     coef_abs = cp.sum(cp.abs(coef_old))
     gmax = cp.maximum(coef_abs * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR, _GRAD_CLIP_MAX)
     scale = cp.where(
-        gn_sq > gmax * gmax,
-        gmax / cp.sqrt(gn_sq + 1e-30),
-        cp.ones_like(gn_sq),
+        gn > gmax,
+        gmax / cp.maximum(gn, 1e-30),
+        cp.ones_like(gn),
     )
     return grad * scale
 

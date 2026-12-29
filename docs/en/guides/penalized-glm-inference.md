@@ -176,11 +176,12 @@ admission check, not a change to the dispersion denominator: after admission,
 the existing Pearson convention divides the weighted sum of squared Pearson
 residuals by `n - k`, where `n` counts rows in the refit data, including
 zero-weight rows, and `k` counts refitted coefficients.
-Zero-weight padding can therefore still affect this denominator. Gamma/Tweedie
-Pearson dispersion uses the actual family variance, without an absolute
-variance floor, so representable small response scales do not artificially
-shrink the reported uncertainty. Required nonrepresentable numerical
-quantities still raise rather than producing an interval.
+Zero-weight padding can therefore still affect this denominator. Gamma,
+inverse-Gaussian, and Tweedie Pearson dispersion uses the actual family
+variance, without an absolute variance floor, so representable small response
+scales do not artificially shrink the reported uncertainty. Required
+nonrepresentable numerical quantities still raise rather than producing an
+interval.
 
 These normal-reference intervals condition on the selected support. They do
 not adjust for choosing variables or tuning parameters on the same data.
@@ -252,7 +253,7 @@ eligible, subject to the other convergence and covariance checks:
 | Tweedie, log | Linear predictor in `[-50, 50]` |
 | Gamma, log | Linear predictor in `[-30, 30]` |
 | Gamma, inverse power | Linear predictor in `[1e-4, 1e3]` |
-| Inverse Gaussian, log | Mean in `[0.05, 1e3]` |
+| Inverse Gaussian, log | Mean in `[1e-10, 1e6]` |
 | Poisson, log | Mean in `[1e-10, 1e6]` |
 | Negative binomial, log | Linear predictor in `[-30, 30]`; `nonrobust` additionally requires mean at least `1e-10`; HC0/HC1 do not use that extra curvature floor |
 | Logistic, logit | Bernoulli variance `mu * (1 - mu)` at least `1e-10`, so the covariance curvature floor is inactive |

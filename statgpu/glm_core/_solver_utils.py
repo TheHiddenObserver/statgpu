@@ -366,29 +366,15 @@ def _fused_tweedie(eta, X, y, n, loss):
 
 
 def _fused_inverse_gaussian(eta, X, y, n, loss):
-    from statgpu.backends._array_ops import _exp, _clip, _sum
-    mu = _exp(_clip(eta, -30, 30))
-    mu_c = _clip(mu, 1e-10, 1e3)
-    val = _sum(y / (2.0 * mu_c * mu_c) - 1.0 / mu_c) / n
-    grad = X.T @ ((mu_c - y) / (mu_c * mu_c)) / n
-    return val, grad
+    from statgpu.glm_core._fused import _fused_inverse_gaussian as _fused_ig
+
+    return _fused_ig(eta, X, y, n, loss)
 
 
 def _fused_glm_value_and_gradient(loss, X, y, coef):
-    n = X.shape[0]
-    eta = X @ coef
-    loss_name = getattr(loss, 'name', '')
-    _fused_map = {
-        'logistic': _fused_logistic,
-        'poisson': _fused_poisson,
-        'gamma': _fused_gamma,
-        'negative_binomial': _fused_negative_binomial,
-        'tweedie': _fused_tweedie,
-        'inverse_gaussian': _fused_inverse_gaussian,
-    }
-    if loss_name in _fused_map:
-        return _fused_map[loss_name](eta, X, y, n, loss)
-    return loss.value(X, y, coef), loss.gradient(X, y, coef)
+    from statgpu.glm_core._fused import _fused_glm_value_and_gradient as _fused
+
+    return _fused(loss, X, y, coef)
 
 
 def _weighted_loss_and_grad(loss, X, y, coef, sample_weight):

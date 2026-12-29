@@ -5,6 +5,13 @@
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
 
+## 未发布 — 逆高斯均值裁剪、离散度与交叉验证对齐
+
+### 修复
+
+- 将 `InverseGaussianLoss` 的均值裁剪区间统一对齐为 `float64` 下的 `[1e-10, 1e6]`（`float32` 下保留 `1e-6` 下限以避免梯度范数平方溢出），并同步更新融合内核与惩罚交叉验证的逆高斯目标/残差函数，修复 IRLS 在有效小均值与大均值区间停滞的问题。
+- 移除逆高斯 Pearson 离散度计算（`_default_dispersion`、`glm_pearson_dispersion` 及 SCAD/MCP oracle 推断）中针对 $V(\mu)=\mu^3$ 的 `1e-10` 人为下限，避免有效小均值（$\mu < 4.64\times 10^{-4}$）下的 `nonrobust` 标准误被静默低估，并同步更新 `docs/cn/guides/penalized-glm-inference.md`。
+
 ## 未发布 — 双语文档网站入口与 Dashboard v1.2 集成
 
 ### 新增
