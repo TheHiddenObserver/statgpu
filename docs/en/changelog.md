@@ -1,7 +1,7 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-12-26<br>
+> Last updated: 2026-12-29<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 
@@ -11,7 +11,7 @@ This page records user-visible changes for current and recent statgpu releases.
 
 ### Fixed
 
-- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with a `1e-6` lower floor in `float32`) across IRLS, fused kernels, and penalized CV scoring so IRLS no longer stalls on valid small or large inverse-Gaussian means and `float32` gradients do not overflow.
+- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with a `1e-6` lower floor in `float32`) across IRLS, fused kernels, and penalized CV scoring, and hardened `_clip_grad_on_device` norm computation against `float32` squaring overflow across NumPy, CuPy, and Torch so IRLS no longer stalls on valid small or large inverse-Gaussian means and `float32` gradients do not overflow.
 - Removed the `1e-10` variance floor on inverse-Gaussian Pearson dispersion (`_default_dispersion`, `glm_pearson_dispersion`, and SCAD/MCP oracle inference) so `nonrobust` standard errors remain accurate for valid small means below `4.64e-4`, and updated `docs/en/guides/penalized-glm-inference.md`.
 
 ## Unreleased — Bilingual website portal and Dashboard v1.2 integration

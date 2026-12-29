@@ -424,17 +424,30 @@ def _device_gt(a, b):
 
 
 def _clip_grad_on_device(grad, coef_old, backend):
-    """Clip gradient entirely on the selected backend."""
+    """Clip gradient entirely on the selected backend without norm-squaring overflow."""
     # Lazy import to avoid circular dependency (backends <-> solvers)
     from statgpu.solvers._constants import (
         _GRAD_CLIP_COEF_FACTOR, _GRAD_CLIP_ABS_FLOOR, _GRAD_CLIP_MAX,
     )
     if backend == "numpy":
-        gn = float(np.linalg.norm(grad))
+        if grad.size == 0:
+            return grad
+        max_abs = float(np.max(np.abs(grad)))
+        if max_abs == 0.0 or not np.isfinite(max_abs):
+            return grad
         ca = float(np.sum(np.abs(coef_old)))
         gmax = max(ca * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR, _GRAD_CLIP_MAX)
-        if gn > gmax:
-            return grad * (gmax / gn)
+        is_float = np.issubdtype(grad.dtype, np.floating)
+        scaled = grad / grad.dtype.type(max_abs) if is_float else grad / max_abs
+        scaled_f64 = scaled.astype(np.float64, copy=False)
+        scaled_norm = float(np.sqrt(np.sum(scaled_f64 * scaled_f64)))
+        if scaled_norm > 0.0 and max_abs > gmax / scaled_norm:
+            limit = gmax / scaled_norm
+            if is_float:
+                return (scaled * np.asarray(limit, dtype=grad.dtype)).astype(
+                    grad.dtype, copy=False
+                )
+            return scaled * limit
         return grad
     if backend == "torch":
         import torch
@@ -447,31 +460,43 @@ def _clip_grad_on_device(grad, coef_old, backend):
             torch.ones_like(max_abs),
         )
         scaled = grad / safe_scale
-        gn = max_abs * torch.sqrt(torch.sum(scaled * scaled))
+        scaled_norm = torch.sqrt(torch.sum(scaled * scaled))
+        safe_norm = torch.clamp(scaled_norm, min=1e-30)
         coef_abs = torch.sum(torch.abs(coef_old))
         gmax = coef_abs * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR
         gmax = torch.clamp(gmax, min=_GRAD_CLIP_MAX)
-        scale = torch.where(
-            gn > gmax,
-            gmax / torch.clamp(gn, min=1e-30),
-            torch.ones(1, device=grad.device, dtype=grad.dtype),
-        )
-        return grad * scale
+        limit = (gmax / safe_norm).to(dtype=grad.dtype)
+        return torch.where(max_abs > limit, scaled * limit, grad)
     import cupy as cp
     if grad.size == 0:
         return grad
-    max_abs = cp.max(cp.abs(grad))
+    abs_grad = cp.abs(grad)
+    max_abs = cp.max(abs_grad) if hasattr(cp, "max") else abs_grad.max()
     safe_scale = cp.where(max_abs > 0, max_abs, cp.ones_like(max_abs))
     scaled = grad / safe_scale
-    gn = max_abs * cp.sqrt(cp.sum(scaled * scaled))
-    coef_abs = cp.sum(cp.abs(coef_old))
-    gmax = cp.maximum(coef_abs * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR, _GRAD_CLIP_MAX)
-    scale = cp.where(
-        gn > gmax,
-        gmax / cp.maximum(gn, 1e-30),
-        cp.ones_like(gn),
+    scaled_norm = cp.sqrt(cp.sum(scaled * scaled))
+    dtype_fn = getattr(grad, "dtype", None)
+    tiny_floor = (
+        dtype_fn.type(1e-30)
+        if dtype_fn is not None and hasattr(dtype_fn, "type")
+        else 1e-30
     )
-    return grad * scale
+    safe_norm = cp.maximum(scaled_norm, tiny_floor)
+    coef_abs = cp.sum(cp.abs(coef_old))
+    gmax_raw = coef_abs * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR
+    gmax_floor = (
+        dtype_fn.type(_GRAD_CLIP_MAX)
+        if dtype_fn is not None and hasattr(dtype_fn, "type")
+        else _GRAD_CLIP_MAX
+    )
+    gmax = cp.maximum(gmax_raw, gmax_floor)
+    limit = gmax / safe_norm
+    if dtype_fn is not None and hasattr(limit, "astype"):
+        limit = limit.astype(dtype_fn, copy=False)
+    clipped = scaled * limit
+    if dtype_fn is not None and hasattr(clipped, "astype"):
+        clipped = clipped.astype(dtype_fn, copy=False)
+    return cp.where(max_abs > limit, clipped, grad)
 
 
 def _psd_spectral_upper_bound(mat):

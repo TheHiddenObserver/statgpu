@@ -125,7 +125,6 @@ def test_closed_form_intercept_dispersion_and_oracle_are_scale_invariant(scale):
     """Closed-form intercept-only SE must be exact and scale-invariant without statsmodels."""
     base = np.tile([0.8, 1.0, 1.2], 6)
     weights = np.tile([1.0, 2.0, 1.0], 6)
-    X = np.zeros((len(base), 1), dtype=np.float64)
     y = base * scale
 
     expected_disp = float(
@@ -218,7 +217,22 @@ def test_loss_fused_and_cv_primitives_agree_across_full_domain():
     val_wrong = float(np.mean(_val_invgauss(np.full(4, np.log(1e-8)), y_tiny)))
     assert val_true < val_wrong
 
-    # Verify fused kernels match unfused InverseGaussianLoss in both float64 and float32.
+    # Verify CV helpers match InverseGaussianLoss in float32 on extreme eta tails too.
+    eta_f32_ext = np.array([-25.0, -15.0, -5.0, 0.0, 8.0, 20.0], dtype=np.float32)
+    y_f32_ext = np.array([1e-4, 1e-4, 1e-2, 1.0, 500.0, 1e5], dtype=np.float32)
+    val_cv_f32 = _val_invgauss(eta_f32_ext, y_f32_ext)
+    res_cv_f32 = _res_invgauss(eta_f32_ext, y_f32_ext)
+    assert np.all(np.isfinite(val_cv_f32)) and np.all(np.isfinite(res_cv_f32))
+    assert np.all(np.isfinite(res_cv_f32 * res_cv_f32))
+    np.testing.assert_allclose(
+        val_cv_f32, loss.per_sample_value(eta_f32_ext, y_f32_ext), rtol=1e-5, atol=0.0
+    )
+    np.testing.assert_allclose(
+        res_cv_f32, loss.per_sample_gradient(eta_f32_ext, y_f32_ext), rtol=1e-5, atol=0.0
+    )
+
+    # Verify fused kernels match unfused InverseGaussianLoss in both float64 and float32,
+    # including extreme float32 tails hitting _MU_LO_F32 and _MU_HI.
     for dtype in (np.float64, np.float32):
         Xd = X.astype(dtype)
         yd = np.exp(Xd @ coef.astype(dtype)) * dtype(1.05)
@@ -232,6 +246,45 @@ def test_loss_fused_and_cv_primitives_agree_across_full_domain():
         np.testing.assert_allclose(grad_f, grad_ref, rtol=rtol, atol=0.0)
         np.testing.assert_allclose(val_u, val_ref, rtol=rtol, atol=0.0)
         np.testing.assert_allclose(grad_u, grad_ref, rtol=rtol, atol=0.0)
+
+    X_ext_f32 = np.column_stack(
+        [np.ones(len(eta_f32_ext), dtype=np.float32), eta_f32_ext]
+    )
+    coef_ext_f32 = np.array([0.0, 1.0], dtype=np.float32)
+    val_ext_ref = loss.value(X_ext_f32, y_f32_ext, coef_ext_f32)
+    grad_ext_ref = loss.gradient(X_ext_f32, y_f32_ext, coef_ext_f32)
+    val_ext_f, grad_ext_f = _fused_glm_value_and_gradient(
+        loss, X_ext_f32, y_f32_ext, coef_ext_f32
+    )
+    assert np.isfinite(val_ext_f) and np.all(np.isfinite(grad_ext_f))
+    np.testing.assert_allclose(val_ext_f, val_ext_ref, rtol=1e-5, atol=0.0)
+    np.testing.assert_allclose(grad_ext_f, grad_ext_ref, rtol=1e-5, atol=0.0)
+
+
+@pytest.mark.parametrize("magnitude", [1e22, 3e38])
+def test_numpy_clip_grad_on_device_float32_no_overflow(magnitude):
+    """NumPy float32 gradient clipping must preserve direction, exact norm, and dtype."""
+    from statgpu.backends._array_ops import _clip_grad_on_device
+    from statgpu.solvers._constants import (
+        _GRAD_CLIP_ABS_FLOOR,
+        _GRAD_CLIP_COEF_FACTOR,
+        _GRAD_CLIP_MAX,
+    )
+
+    grad = np.array([magnitude, -2.0 * magnitude if magnitude < 1.5e38 else -magnitude, magnitude], dtype=np.float32)
+    coef_old = np.ones(3, dtype=np.float32)
+    expected_gmax = max(
+        float(np.sum(np.abs(coef_old))) * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR,
+        _GRAD_CLIP_MAX,
+    )
+    clipped = _clip_grad_on_device(grad, coef_old, "numpy")
+    assert clipped.dtype == np.float32
+    assert np.all(np.isfinite(clipped))
+    norm = float(np.linalg.norm(clipped.astype(np.float64)))
+    np.testing.assert_allclose(norm, expected_gmax, rtol=1e-5, atol=0.0)
+    expected_dir = (grad.astype(np.float64) / np.linalg.norm(grad.astype(np.float64)))
+    actual_dir = clipped.astype(np.float64) / norm
+    np.testing.assert_allclose(actual_dir, expected_dir, rtol=1e-5, atol=1e-6)
 
 
 @pytest.mark.parametrize("solver", ["irls", "newton", "lbfgs", "fista"])
@@ -247,49 +300,125 @@ def test_float32_inverse_gaussian_remains_finite_on_extreme_small_eta(solver):
     assert np.all(np.isfinite(grad_f32 * grad_f32))
 
     X, y = _synthetic_ig_data(n=200, p=3, intercept=-3.0, seed=77)
+    ref = GeneralizedLinearModel(
+        family="inverse_gaussian",
+        solver="irls",
+        C=0.0,
+        max_iter=300,
+        tol=1e-9,
+        compute_inference=False,
+        device="cpu",
+    ).fit(X, y)
     model = GeneralizedLinearModel(
         family="inverse_gaussian",
         solver=solver,
         C=0.0,
         max_iter=300,
-        tol=1e-5,
+        tol=1e-4,
         compute_inference=False,
         device="cpu",
     ).fit(X.astype(np.float32), y.astype(np.float32))
     assert np.all(np.isfinite(model.coef_))
     assert np.isfinite(model.intercept_)
+    np.testing.assert_allclose(model.coef_, ref.coef_, rtol=1e-2, atol=1e-2)
+    np.testing.assert_allclose(model.intercept_, ref.intercept_, rtol=1e-2, atol=1e-2)
 
 
 def test_penalized_cv_small_mean_inverse_gaussian_completes_finitely():
+    import warnings
+    from statgpu.solvers._convergence import ConvergenceWarning
+
     X, y = _synthetic_ig_data(n=120, p=3, intercept=-12.0, seed=88)
-    cv = PenalizedGLM_CV(
-        loss="inverse_gaussian",
-        penalty="l2",
-        alpha_grid=[1e-2, 1e-1, 1.0],
-        cv=3,
-        max_iter=300,
-        tol=1e-6,
-        device="cpu",
-        random_state=42,
-    ).fit(X, y)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        cv = PenalizedGLM_CV(
+            loss="inverse_gaussian",
+            penalty="l2",
+            alpha_grid=[1e-2, 1e-1, 1.0],
+            cv=3,
+            max_iter=300,
+            tol=1e-6,
+            device="cpu",
+            random_state=42,
+        ).fit(X, y)
     assert np.isfinite(cv.alpha_)
     assert np.all(np.isfinite(cv.coef_))
     assert np.isfinite(cv.intercept_)
+    # Reject stalled intercept ~ ln(0.05) = -2.996 or zero-slope failures.
+    assert abs(cv.intercept_ - (-12.0)) < 0.5
+    assert float(np.linalg.norm(cv.coef_)) > 0.1
+    direct = PenalizedInverseGaussianRegression(
+        penalty="l2",
+        alpha=float(cv.alpha_),
+        max_iter=300,
+        tol=1e-6,
+        device="cpu",
+    ).fit(X, y)
+    np.testing.assert_allclose(cv.coef_, direct.coef_, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(cv.intercept_, direct.intercept_, rtol=1e-5, atol=1e-6)
 
 
 def test_torch_cpu_small_mean_irls_and_unfloored_dispersion():
+    """Verify Torch CPU native kernels without violating device='torch' CUDA-only contract."""
     torch = pytest.importorskip("torch")
+    from statgpu.backends._array_ops import _clip_grad_on_device
+    from statgpu.glm_core._family import InverseGaussian
+    from statgpu.glm_core._irls import IRLSSolver
+    from statgpu.inference._sandwich import m_estimation_inference
+
     X, y = _synthetic_ig_data(n=300, p=3, intercept=-9.2, seed=91)
     model_cpu = InverseGaussianRegression(
         C=0.0, max_iter=500, tol=1e-9, compute_inference=True, cov_type="nonrobust", device="cpu"
     ).fit(X, y)
-    model_torch = InverseGaussianRegression(
-        C=0.0, max_iter=500, tol=1e-9, compute_inference=True, cov_type="nonrobust", device="torch"
-    ).fit(torch.tensor(X, dtype=torch.float64), torch.tensor(y, dtype=torch.float64))
-    np.testing.assert_allclose(model_torch.coef_, model_cpu.coef_, rtol=1e-7, atol=1e-8)
-    np.testing.assert_allclose(model_torch.intercept_, model_cpu.intercept_, rtol=1e-7, atol=1e-8)
-    np.testing.assert_allclose(model_torch._bse, model_cpu._bse, rtol=1e-6, atol=1e-9)
-    np.testing.assert_allclose(model_torch._pvalues, model_cpu._pvalues, rtol=1e-6, atol=1e-8)
+
+    X_design = np.column_stack([np.ones(len(X), dtype=np.float64), X])
+    X_t = torch.tensor(X_design, dtype=torch.float64, device="cpu")
+    y_t = torch.tensor(y, dtype=torch.float64, device="cpu")
+    params_t, n_iter = IRLSSolver(
+        InverseGaussian(), max_iter=500, tol=1e-9
+    ).fit(X_t, y_t, backend="torch")
+    assert params_t.device.type == "cpu"
+    assert n_iter < 100
+    params_np = params_t.detach().cpu().numpy()
+    np.testing.assert_allclose(params_np[1:], model_cpu.coef_, rtol=1e-7, atol=1e-8)
+    np.testing.assert_allclose(params_np[0], model_cpu.intercept_, rtol=1e-7, atol=1e-8)
+
+    loss = InverseGaussianLoss()
+    val_t, grad_t = _fused_glm_value_and_gradient(loss, X_t, y_t, params_t)
+    assert val_t.device.type == "cpu" and grad_t.device.type == "cpu"
+    np.testing.assert_allclose(
+        float(val_t.item()), float(loss.value(X_design, y, params_np)), rtol=1e-10, atol=0.0
+    )
+    np.testing.assert_allclose(
+        grad_t.detach().cpu().numpy(),
+        loss.gradient(X_design, y, params_np),
+        rtol=1e-9,
+        atol=1e-10,
+    )
+
+    inf_t = m_estimation_inference(loss, X_t, y_t, params_t, cov_type="nonrobust")
+    np.testing.assert_allclose(
+        np.asarray(inf_t["bse"]), model_cpu._bse, rtol=1e-6, atol=1e-9
+    )
+    np.testing.assert_allclose(
+        np.asarray(inf_t["pvalues"]), model_cpu._pvalues, rtol=1e-6, atol=1e-8
+    )
+
+    # Verify float32 Torch CPU CV helpers and _clip_grad_on_device (including near FLT_MAX).
+    eta_f32 = torch.tensor([-25.0, -15.0, 20.0], dtype=torch.float32, device="cpu")
+    y_f32 = torch.tensor([1e-4, 1e-4, 1e5], dtype=torch.float32, device="cpu")
+    res_t = _res_invgauss(eta_f32, y_f32)
+    val_cv_t = _val_invgauss(eta_f32, y_f32)
+    assert res_t.device.type == "cpu" and val_cv_t.device.type == "cpu"
+    assert torch.all(torch.isfinite(res_t)) and torch.all(torch.isfinite(val_cv_t))
+
+    for mag in (1e22, 3e38):
+        g_t = torch.tensor([mag, -mag, mag], dtype=torch.float32, device="cpu")
+        c_t = torch.ones(3, dtype=torch.float32, device="cpu")
+        clipped_t = _clip_grad_on_device(g_t, c_t, "torch")
+        assert clipped_t.device.type == "cpu" and clipped_t.dtype == torch.float32
+        assert torch.all(torch.isfinite(clipped_t))
+        assert float(torch.linalg.norm(clipped_t.to(torch.float64)).item()) > 0.0
 
 
 @pytest.mark.parametrize("device", ["cuda", "torch"])
@@ -330,7 +459,6 @@ def test_gpu_float32_and_clip_grad_no_overflow(device):
         backend = "cupy"
         eta_ext = cp.array([-30.0, -25.0, -15.0], dtype=cp.float32)
         y_ext = cp.array([1e-4, 1e-4, 1e-4], dtype=cp.float32)
-        huge_grad = cp.array([1e22, -2e22, 1e22], dtype=cp.float32)
         coef_old = cp.ones(3, dtype=cp.float32)
     else:
         torch = pytest.importorskip("torch")
@@ -339,7 +467,6 @@ def test_gpu_float32_and_clip_grad_no_overflow(device):
         backend = "torch"
         eta_ext = torch.tensor([-30.0, -25.0, -15.0], dtype=torch.float32, device="cuda")
         y_ext = torch.tensor([1e-4, 1e-4, 1e-4], dtype=torch.float32, device="cuda")
-        huge_grad = torch.tensor([1e22, -2e22, 1e22], dtype=torch.float32, device="cuda")
         coef_old = torch.ones(3, dtype=torch.float32, device="cuda")
 
     loss = InverseGaussianLoss()
@@ -347,9 +474,30 @@ def test_gpu_float32_and_clip_grad_no_overflow(device):
     g_np = cp.asnumpy(g) if backend == "cupy" else g.cpu().numpy()
     assert np.all(np.isfinite(g_np)) and np.all(np.isfinite(g_np * g_np))
 
-    clipped = _clip_grad_on_device(huge_grad, coef_old, backend)
-    clipped_np = cp.asnumpy(clipped) if backend == "cupy" else clipped.cpu().numpy()
-    assert np.all(np.isfinite(clipped_np)) and np.linalg.norm(clipped_np) > 0
+    from statgpu.solvers._constants import (
+        _GRAD_CLIP_ABS_FLOOR,
+        _GRAD_CLIP_COEF_FACTOR,
+        _GRAD_CLIP_MAX,
+    )
+
+    expected_gmax = max(
+        3.0 * _GRAD_CLIP_COEF_FACTOR + _GRAD_CLIP_ABS_FLOOR, _GRAD_CLIP_MAX
+    )
+    for mag in (1e22, 3e38):
+        if backend == "cupy":
+            huge_grad = cp.array([mag, -mag, mag], dtype=cp.float32)
+        else:
+            huge_grad = torch.tensor([mag, -mag, mag], dtype=torch.float32, device="cuda")
+        clipped = _clip_grad_on_device(huge_grad, coef_old, backend)
+        assert str(clipped.dtype).endswith("float32")
+        clipped_np = cp.asnumpy(clipped) if backend == "cupy" else clipped.cpu().numpy()
+        assert np.all(np.isfinite(clipped_np))
+        np.testing.assert_allclose(
+            float(np.linalg.norm(clipped_np.astype(np.float64))),
+            expected_gmax,
+            rtol=1e-5,
+            atol=0.0,
+        )
 
     X, y = _synthetic_ig_data(n=200, p=3, intercept=-3.0, seed=203)
     X_f32, y_f32 = X.astype(np.float32), y.astype(np.float32)
