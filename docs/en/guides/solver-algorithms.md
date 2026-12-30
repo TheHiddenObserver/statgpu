@@ -1,7 +1,7 @@
 # Solver Algorithms
 
 > Language: English  
-> Last updated: 2026-10-14  
+> Last updated: 2026-12-29  
 > This page: Algorithm reference  
 > Switch: [Chinese](../../cn/guides/solver-algorithms.md)
 
@@ -477,7 +477,13 @@ $$
 \|\beta_{k+1}-\beta_k\|_1<\texttt{tol}.
 $$
 
-Some adaptive-penalty routes also use objective stability so that small coefficient oscillations at essentially unchanged objective value are not misclassified.
+On smooth objectives (a smooth loss combined with no penalty or an L2 penalty, including `SelectivePenalty` wrappers that leave the intercept unpenalized), the unreleased source also requires the proximal-gradient stationarity criterion
+
+$$
+L_k\|\beta_{k+1}-y_k\|_2<\texttt{tol}
+$$
+
+alongside $\|\beta_{k+1}-\beta_k\|_1<\texttt{tol}$, and disables objective-stability early stopping (which can otherwise stop smooth fits prematurely at $O(\sqrt{\texttt{tol}})$ parameter and inference error). Non-smooth penalties (such as L1, ElasticNet, SCAD, MCP, adaptive, and group penalties) and non-smooth losses (such as quantile check loss) keep the coefficient-change check together with the objective-stability fallback so that small oscillations at essentially unchanged objective value are not misclassified. Published `0.3.0` still applies the coefficient-change and objective-stability checks to smooth FISTA objectives as well.
 
 ### Weighted path
 
