@@ -1,11 +1,19 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-12-29<br>
+> Last updated: 2026-12-30<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 
 This page records user-visible changes for current and recent statgpu releases.
+
+## Unreleased — GLM report labels
+
+### Fixed
+
+- Ordinary GLM coefficient inference now retains formula design-term names in parameter order, including the intercept when present. Previously, inference results omitted those names and summaries showed generic labels.
+- `summary()` now reports the solver used for fitting, including `irls` selected by ordinary `solver="auto"` and `newton` for ordered GLMs. Fit metadata is recorded even when coefficient inference is disabled, and refitting with inference disabled clears stale inference attributes. Coefficients, covariance calculations, solver selection, and backend dispatch are unchanged.
+- Regression tests in `dev/tests/test_glm_summary_formula.py` cover formula intercepts, categorical terms, interactions, transforms, missing-row weight alignment, array and non-inference refits, all ordinary GLM families, ordered GLM solver reporting, and summaries with or without inference (including GPU formula/summary paths).
 
 ## Unreleased — Smooth-objective FISTA convergence and GLM inference accuracy
 

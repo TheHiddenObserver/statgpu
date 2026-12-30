@@ -2,6 +2,11 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — GLM formula labels and resolved solver reporting
+
+- Preserved formula design-term names in ordinary GLM coefficient inference (with any intercept first), recorded fit metadata independently of `compute_inference` so `summary()` reports the resolved fitted solver (including `auto` -> `irls` for ordinary GLMs and `newton` for ordered GLMs) with or without inference, and cleared stale inference attributes when refitting with inference disabled.
+- Added focused regressions in `dev/tests/test_glm_summary_formula.py` and registered them in the Python 3.9–3.12 regression matrix in `.github/workflows/test.yml`.
+
 ## Unreleased — smooth-objective FISTA convergence and inference accuracy
 
 - Removed premature objective-stability early stopping on smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`) and required proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch backends, while preserving the stability fallback for non-smooth penalties and non-smooth losses (such as quantile).
