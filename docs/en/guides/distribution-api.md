@@ -1,7 +1,7 @@
 # Distribution API Guide
 
 > Language: English
-> Last updated: 2026-10-05
+> Last updated: 2026-12-30
 > This page: Guide
 > Switch: [Chinese](../../cn/guides/distribution-api.md)
 
@@ -499,7 +499,9 @@ Expected mass is `0.195367`.
   backends, and factories](../../../statgpu/inference/_distributions_backend.py).
   Public imports: [`statgpu.inference`](../../../statgpu/inference/__init__.py).
   Compatibility signatures: [function-style wrappers](../../../statgpu/linear_model/legacy/_distributions_legacy_gpu.py).
-  Student t `df=1`/`df=2` two-sided runtime handling: [low-degree reference contract](../../../statgpu/inference/_low_df_reference_contract.py).
+  Student t `df=1`/`df=2` two-sided runtime handling: `TDistributionBase` in
+  [distribution backends](../../../statgpu/inference/_distributions_backend.py)
+  (backend conversion helpers and compatibility shim: [low-degree reference contract](../../../statgpu/inference/_low_df_reference_contract.py)).
 - Probability terminology and aligned external reference: [SciPy statistical
   distributions](https://docs.scipy.org/doc/scipy/reference/stats.html),
   [normal](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.norm.html),

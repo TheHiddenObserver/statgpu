@@ -5,6 +5,17 @@
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
 
+## 未发布 — 内部结构整理
+
+### 改进
+
+- **惩罚广义线性模型的有限值校验**：将输入未通过有限值校验时的清理逻辑集中到状态重置模块。清理仍依据本次校验所用的后端和设备，而不是上一次拟合的状态；重拟合被拒绝时，仍按原规则清除旧的拟合结果。拟合流程顺序、公开签名和数值方法不变。
+- **LassoCV 内部结构**：将 CPU 转换和具体 GPU 设备对齐归入类自身的输入准备方法，明确组织共享 selector 的设备、常量权重和加权路径并保留规范 selector 元数据与 pickle 能力，同时让 `_lassocv_device_affinity_contract` 重载保持幂等（避免重载时递归捕获 AUTO 拟合设备解析器或篡改自定义 selector 替换）。保留数值内核、knockoff 调用入口、AUTO 最终重拟合及历史兼容入口；本次整理不改变公开参数或统计行为，也不新增性能或物理 GPU 验证结论。
+
+### 修复
+
+- **CoxPHCV split-lifecycle 重新加载**：重新加载私有模块 `_cox_cv_split_lifecycle_contract` 时，旧实现会把已安装的构造和 CV 包装函数捕获为自身的原始函数，导致构造或 CV 执行出现 `RecursionError`。现在对同一 estimator 类保持安装结果稳定，保留一次性 split 迭代器复用、clone/pickle 以及调用方后加的包装层。普通导入、数值拟合和公开签名不变。回归测试：`dev/tests/test_pr261_cox_cv_reload.py`。
+
 ## 未发布 — GLM 报告标签
 
 ### 修复

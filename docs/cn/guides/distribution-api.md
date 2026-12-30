@@ -1,7 +1,7 @@
 # Distribution API 使用指南
 
 > 语言：中文
-> 最后更新：2026-10-05
+> 最后更新：2026-12-30
 > 页面定位：使用指南
 > 切换：[English](../../en/guides/distribution-api.md)
 
@@ -357,5 +357,5 @@ print("Poisson mass:", round(float(mass_new), 6))
 - 工厂签名：`get_distribution(name, backend="auto", device=None, *, use_lut=True)`。分布名称不区分大小写，`list_available_distributions()` 返回原生名称列表。
 - 除 `rvs` 外，代理方法通过第一个位置参数接收界值或概率，并接受上表中的分布参数，以及每次调用可设置的控制项 `backend`、`device`、`use_lut`；`rvs` 仅接收关键字参数。固定对象只接受其原生方法参数。`t.ppf`、`t.isf`、`t.two_sided_critical_value` 还接受 `max_bisect_steps=60`，用于二分法备用路径，它不是精度容差。所有原生 `rvs` 签名均包含 `size=None` 和 `dtype=None`，已发布 0.3.0 的差异见前述采样兼容性说明。
 - 兼容工厂：`get_distribution_gpu(name, *, allow_fallback=False)` 和 `list_available_distributions_gpu(include_scipy=True)`。
-- 完整签名及方法实现：[分布对象、代理、后端与工厂](../../../statgpu/inference/_distributions_backend.py)。公开导入入口：[`statgpu.inference`](../../../statgpu/inference/__init__.py)。兼容签名：[函数式包装器](../../../statgpu/linear_model/legacy/_distributions_legacy_gpu.py)。Student t 在 `df=1`、`df=2` 下的双侧运行时处理：[低自由度参考实现](../../../statgpu/inference/_low_df_reference_contract.py)。
+- 完整签名及方法实现：[分布对象、代理、后端与工厂](../../../statgpu/inference/_distributions_backend.py)。公开导入入口：[`statgpu.inference`](../../../statgpu/inference/__init__.py)。兼容签名：[函数式包装器](../../../statgpu/linear_model/legacy/_distributions_legacy_gpu.py)。Student t 在 `df=1`、`df=2` 下的双侧运行时处理：[分布对象与后端实现](../../../statgpu/inference/_distributions_backend.py)中的 `TDistributionBase`（后端转换辅助函数与兼容入口见[低自由度参考兼容模块](../../../statgpu/inference/_low_df_reference_contract.py)）。
 - 概率术语及外部比较参考：[SciPy 统计分布](https://docs.scipy.org/doc/scipy/reference/stats.html)、[正态分布](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.norm.html)、[Student t 分布](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.t.html)、[Poisson 分布](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.poisson.html)。
