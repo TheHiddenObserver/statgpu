@@ -724,6 +724,7 @@ class GeneralizedLinearModel(BaseEstimator):
             self._inference_result = None
             self._bse = None
             self._zvalues = None
+            self._tvalues = None
             self._pvalues = None
             self._conf_int = None
 
@@ -1264,9 +1265,17 @@ class OrderedGeneralizedLinearModel(GeneralizedLinearModel):
 
             self._df_resid = self._nobs - (p + K - 1)
             self._params = np.concatenate([self.coef_, self._thresh_est])
+            self._fit_metadata = {"solver_used": "newton"}
 
             if self._compute_inference_enabled:
                 self._compute_ordered_inference(X, y)
+            else:
+                self._inference_result = None
+                self._bse = None
+                self._zvalues = None
+                self._tvalues = None
+                self._pvalues = None
+                self._conf_int = None
             self._fitted = True
         finally:
             self._cleanup_backend_memory(backend_name)
@@ -1597,6 +1606,7 @@ class OrderedGeneralizedLinearModel(GeneralizedLinearModel):
             distribution="normal",
             feature_names=feat_names,
             metadata={"method": "analytical", "n_thresholds": n_thresh,
+                       "solver_used": self._fit_metadata.get("solver_used"),
                        "backend": backend},
         )
         self._inference_result.apply_to(self)

@@ -4,7 +4,7 @@ All notable changes to statgpu are documented here, organized by release and dat
 
 ## Unreleased — GLM formula labels and resolved solver reporting
 
-- Preserved formula design-term names in ordinary GLM coefficient inference (with any intercept first) and recorded fit metadata independently of `compute_inference` so `summary()` reports the resolved fitted solver (including `auto` -> `irls`) with or without inference.
+- Preserved formula design-term names in ordinary GLM coefficient inference (with any intercept first), recorded fit metadata independently of `compute_inference` so `summary()` reports the resolved fitted solver (including `auto` -> `irls` for ordinary GLMs and `newton` for ordered GLMs) with or without inference, and cleared stale inference attributes when refitting with inference disabled.
 - Added focused regressions in `dev/tests/test_glm_summary_formula.py` and registered them in the Python 3.9–3.12 regression matrix in `.github/workflows/test.yml`.
 
 ## Unreleased — smooth-objective FISTA convergence and inference accuracy

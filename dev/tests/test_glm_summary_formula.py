@@ -228,6 +228,7 @@ def test_refit_with_inference_disabled_clears_stale_formula_inference_summary():
     assert model._inference_result is None
     assert model._bse is None
     assert model._zvalues is None
+    assert getattr(model, "_tvalues", None) is None
     assert model._pvalues is None
     assert model._conf_int is None
     assert model._fit_metadata["solver_used"] == "fista"
@@ -237,6 +238,70 @@ def test_refit_with_inference_disabled_clears_stale_formula_inference_summary():
     assert "inference not computed" in summary
 
 
+@pytest.mark.parametrize(
+    ("requested_solver", "expected_solver"),
+    [("auto", "irls"), ("fista", "fista"), ("newton", "newton"), ("lbfgs", "lbfgs")],
+)
+def test_direct_refit_with_inference_disabled_clears_all_stale_inference_attrs(
+    requested_solver, expected_solver
+):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("patsy")
+    from statgpu.linear_model import PoissonRegression
+
+    X = np.arange(40, dtype=float).reshape(-1, 1) / 40.0
+    y = np.asarray([0, 1, 1, 2, 1] * 8, dtype=float)
+    model = PoissonRegression(
+        solver=requested_solver, C=0, device="cpu", compute_inference=True
+    ).fit(formula="y ~ original", data=pd.DataFrame({"y": y, "original": X[:, 0]}))
+    for attr in ("_inference_result", "_bse", "_zvalues", "_tvalues", "_pvalues", "_conf_int"):
+        assert getattr(model, attr) is not None
+
+    # Toggle directly without set_params() reconstructing __dict__ so fit()'s
+    # in-place cleanup branch is exercised directly.
+    model._compute_inference_enabled = False
+    model.fit(X, y)
+
+    for attr in ("_inference_result", "_bse", "_zvalues", "_tvalues", "_pvalues", "_conf_int"):
+        assert getattr(model, attr) is None
+    assert model._fit_metadata["solver_used"] == expected_solver
+    summary = model.summary()
+    assert f"Solver: {expected_solver}" in summary
+    assert "original" not in summary
+    assert "inference not computed" in summary
+
+
+@pytest.mark.parametrize("model_name", ["OrderedLogitRegression", "OrderedProbitRegression"])
+def test_ordered_glm_summary_reports_newton_and_clears_stale_inference(model_name):
+    import statgpu.linear_model as lm
+
+    rng = np.random.default_rng(23)
+    X = rng.normal(size=(90, 2))
+    latent = 0.8 * X[:, 0] - 0.5 * X[:, 1] + rng.normal(scale=0.6, size=90)
+    y = np.digitize(latent, bins=[-0.4, 0.5]).astype(int)
+
+    cls = getattr(lm, model_name)
+    model = cls(n_categories=3, device="cpu", compute_inference=True).fit(X, y)
+    assert model._fit_metadata["solver_used"] == "newton"
+    assert model._inference_result is not None
+    assert model._inference_result.metadata["solver_used"] == "newton"
+    for attr in ("_bse", "_zvalues", "_tvalues", "_pvalues", "_conf_int"):
+        assert getattr(model, attr) is not None
+    summary = model.summary()
+    assert "Solver: newton" in summary
+    assert "Solver: auto" not in summary
+
+    model._compute_inference_enabled = False
+    model.fit(X, y)
+    for attr in ("_inference_result", "_bse", "_zvalues", "_tvalues", "_pvalues", "_conf_int"):
+        assert getattr(model, attr) is None
+    assert model._fit_metadata["solver_used"] == "newton"
+    summary_no_inf = model.summary()
+    assert "Solver: newton" in summary_no_inf
+    assert "inference not computed" in summary_no_inf
+
+
+@pytest.mark.gpu
 @pytest.mark.parametrize("device", ["cuda", "torch"])
 @pytest.mark.parametrize("compute_inference", [False, True])
 def test_gpu_formula_summary_and_resolved_solver(request, device, compute_inference):
@@ -265,7 +330,9 @@ def test_gpu_formula_summary_and_resolved_solver(request, device, compute_infere
     assert "Solver: irls" in summary
     if compute_inference:
         assert model._inference_result.feature_names == ["Intercept", "x1", "x2"]
-        assert "x1" in summary and "x2" in summary
+        assert model._inference_result.metadata["inference_backend"] == expected_backend
+        assert model._inference_result.metadata["solver_used"] == "irls"
+        assert "Intercept" in summary and "x1" in summary and "x2" in summary
     else:
         assert model._inference_result is None
         assert "inference not computed" in summary
