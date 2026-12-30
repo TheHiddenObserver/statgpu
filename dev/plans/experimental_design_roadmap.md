@@ -507,7 +507,7 @@ After the full roadmap is reviewed and accepted, the next planning step is a sep
 1. Huan, X., Jagalur, J., & Marzouk, Y. (2024). “Optimal experimental design: Formulations and computations.” *Acta Numerica*, 33, 715–840. https://doi.org/10.1017/S0962492924000023. A broad modern survey of classical and Bayesian OED, design criteria, computational estimation, discrete/continuous optimization, and sequential policies.
 2. Geremia, M., Macchietto, S., & Bezzo, F. (2026). “A review on model-based design of experiments for parameter precision – Open challenges, trends and future perspectives.” *Chemical Engineering Science*, 319, 122347. https://doi.org/10.1016/j.ces.2025.122347. A recent review of model-based design for parameter precision and industrial model calibration.
 3. Tanaka, E., & Amaliah, D. (2024). “Current State and Prospects of R-Packages for the Design of Experiments.” *The R Journal*, 16(2), 27–41. https://journal.r-project.org/articles/RJ-2024-013/. A comparative overview of the breadth and fragmentation of the DOE software ecosystem.
-4. Garud, S. S., Karimi, I. A., & Kraft, M. (2017). “Design of computer experiments: A review.” *Computers & Chemical Engineering*. https://doi.org/10.1016/j.compchemeng.2017.05.010.
+4. Garud, S. S., Karimi, I. A., & Kraft, M. (2017). “Design of computer experiments: A review.” *Computers & Chemical Engineering*, 106, 71–95. https://doi.org/10.1016/j.compchemeng.2017.05.010. A review of static space-filling and adaptive surrogate-based designs for computer experiments.
 5. PyDOE documentation: https://pydoe.github.io/pydoe/
 6. PyOptEx documentation: https://pyoptex.readthedocs.io/
 7. SciPy Quasi-Monte Carlo documentation: https://docs.scipy.org/doc/scipy/reference/stats.qmc.html
