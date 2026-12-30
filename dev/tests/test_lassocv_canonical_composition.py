@@ -1,6 +1,5 @@
 """Ownership and compatibility regressions for the shared LassoCV selector."""
 
-import importlib
 import inspect
 import pickle
 from pathlib import Path
@@ -137,7 +136,7 @@ def test_knockoff_consumer_uses_canonical_selector(monkeypatch):
     assert calls == [('select', (12, 4), 'cpu'), ('fit', .1)]
 
 
-def test_canonical_selector_preserves_metadata_pickling_and_later_replacements(monkeypatch):
+def test_canonical_selector_preserves_metadata_pickling_and_later_replacements():
     selector = lasso._select_lasso_alpha_cv
     assert selector.__module__ == lasso.__name__
     assert selector.__name__ == '_select_lasso_alpha_cv'
@@ -151,22 +150,58 @@ def test_canonical_selector_preserves_metadata_pickling_and_later_replacements(m
         == 'Prepare CV operands on the resolved backend and concrete design device.'
     )
 
-    def later_selector(a, b):
-        """Custom later selector."""
-        return a, b
+    repo_root = Path(__file__).resolve().parents[2]
+    code = """
+import functools
+import importlib
+import inspect
+from statgpu.linear_model import _lassocv_device_affinity_contract as affinity
+from statgpu.linear_model.wrappers import _lasso as lasso
 
-    monkeypatch.setattr(lasso, '_select_lasso_alpha_cv', later_selector)
-    importlib.reload(affinity)
-    assert lasso._select_lasso_alpha_cv is later_selector
-    assert later_selector.__name__ == 'later_selector'
-    assert later_selector.__doc__ == 'Custom later selector.'
-    assert inspect.signature(later_selector) == inspect.signature(lambda a, b: None)
+orig = lasso._select_lasso_alpha_cv
+
+def later_selector(a: int, b: str) -> tuple:
+    '''Custom later selector.'''
+    return a, b
+
+lasso._select_lasso_alpha_cv = later_selector
+importlib.reload(affinity)
+assert lasso._select_lasso_alpha_cv is later_selector
+assert later_selector.__name__ == 'later_selector'
+assert later_selector.__doc__ == 'Custom later selector.'
+sig = inspect.signature(later_selector)
+assert list(sig.parameters) == ['a', 'b']
+assert sig.parameters['a'].annotation is int
+assert sig.parameters['b'].annotation is str
+assert sig.return_annotation is tuple
+assert not hasattr(later_selector, '__wrapped__')
+
+@functools.wraps(orig)
+def wrapped_custom(X, y, *args, **kwargs):
+    return orig(X, y, *args, **kwargs)
+
+wrapped_custom.__annotations__ = {'custom_ann': int}
+lasso._select_lasso_alpha_cv = wrapped_custom
+importlib.reload(affinity)
+assert lasso._select_lasso_alpha_cv is wrapped_custom
+assert wrapped_custom.__wrapped__ is orig
+assert wrapped_custom.__annotations__ == {'custom_ann': int}
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_affinity_module_reload_is_idempotent_without_recursion():
     repo_root = Path(__file__).resolve().parents[2]
     code = """
 import importlib
+import pickle
 import numpy as np
 from statgpu.linear_model import (
     ElasticNet,
@@ -177,16 +212,23 @@ from statgpu.linear_model import (
 )
 from statgpu.linear_model import _lassocv_device_affinity_contract as affinity
 from statgpu.linear_model import _penalized_inference_api_contract as api_contract
+from statgpu.linear_model.wrappers import _lasso as lasso
 
 resolver_before = api_contract._input_native_device
 original_before = affinity._ORIGINAL_INPUT_NATIVE_DEVICE
+selector_before = affinity._select_lasso_alpha_cv_on_design_device
 
 for _ in range(3):
     importlib.reload(affinity)
     affinity.install_lassocv_device_affinity_contract()
 
 assert api_contract._input_native_device is resolver_before
+assert affinity._input_native_or_resolved_lassocv_device is resolver_before
+assert getattr(affinity._input_native_or_resolved_lassocv_device, affinity._AUTO_REFIT_MARKER, False) is True
 assert affinity._ORIGINAL_INPUT_NATIVE_DEVICE is original_before
+assert pickle.loads(pickle.dumps(api_contract._input_native_device)) is api_contract._input_native_device
+assert affinity._select_lasso_alpha_cv_on_design_device is selector_before
+assert lasso._select_lasso_alpha_cv.__wrapped__ is selector_before
 
 rng = np.random.default_rng(261)
 X = rng.normal(size=(24, 3))
@@ -211,9 +253,33 @@ api_contract._input_native_device = custom_resolver
 importlib.reload(affinity)
 affinity.install_lassocv_device_affinity_contract()
 assert api_contract._input_native_device is custom_resolver
+assert affinity._input_native_or_resolved_lassocv_device is resolver_before
 assert affinity._ORIGINAL_INPUT_NATIVE_DEVICE is original_before
 assert Lasso(alpha=0.1, device='cpu', compute_inference=False).fit(X, y)._fitted
 assert 'Lasso' in seen
+
+# Reloading _api_contract followed directly by install() must capture the fresh original.
+importlib.reload(api_contract)
+fresh_orig_1 = api_contract._input_native_device
+assert fresh_orig_1 is not original_before
+affinity.install_lassocv_device_affinity_contract()
+assert affinity._ORIGINAL_INPUT_NATIVE_DEVICE is fresh_orig_1
+assert getattr(api_contract._input_native_device, '_statgpu_original', None) is fresh_orig_1
+assert api_contract._input_native_device is affinity._input_native_or_resolved_lassocv_device
+assert pickle.loads(pickle.dumps(api_contract._input_native_device)) is api_contract._input_native_device
+assert Lasso(alpha=0.1, device='cpu', compute_inference=False).fit(X, y)._fitted
+
+# Reloading _api_contract then reloading affinity then install() must also capture the fresh original.
+importlib.reload(api_contract)
+fresh_orig_2 = api_contract._input_native_device
+assert fresh_orig_2 is not fresh_orig_1
+importlib.reload(affinity)
+affinity.install_lassocv_device_affinity_contract()
+assert affinity._ORIGINAL_INPUT_NATIVE_DEVICE is fresh_orig_2
+assert getattr(api_contract._input_native_device, '_statgpu_original', None) is fresh_orig_2
+assert api_contract._input_native_device is affinity._input_native_or_resolved_lassocv_device
+assert pickle.loads(pickle.dumps(api_contract._input_native_device)) is api_contract._input_native_device
+assert Lasso(alpha=0.1, device='cpu', compute_inference=False).fit(X, y)._fitted
 """
     result = subprocess.run(
         [sys.executable, "-c", code],

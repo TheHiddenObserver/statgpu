@@ -139,51 +139,78 @@ def _convert_cpu_cv_inputs(self, X_cv, y_cv, sample_weight_cv):
     return X_cpu, y_cpu, weight_cpu
 
 
-def _input_native_or_resolved_lassocv_device(self, X):
-    """Return one concrete AUTO target for the whole LassoCV fit transaction."""
-    target = _ORIGINAL_INPUT_NATIVE_DEVICE(self, X)
-    if target is not None:
-        return target
-    if isinstance(self, LassoCV) and getattr(self, "_device", None) is Device.AUTO:
-        return self._get_compute_device()
-    return None
+_PREVIOUS_INPUT_NATIVE_RESOLVER = globals().get(
+    "_input_native_or_resolved_lassocv_device"
+)
+if (
+    _PREVIOUS_INPUT_NATIVE_RESOLVER is not None
+    and getattr(_PREVIOUS_INPUT_NATIVE_RESOLVER, _AUTO_REFIT_MARKER, False)
+    and (
+        _CURRENT_INPUT_NATIVE_DEVICE is _PREVIOUS_INPUT_NATIVE_RESOLVER
+        or (
+            _PREVIOUS_INSTALLED_API_CONTRACT is _api_contract
+            and getattr(_CURRENT_INPUT_NATIVE_DEVICE, "__module__", None)
+            != _api_contract.__name__
+        )
+    )
+):
+    _input_native_or_resolved_lassocv_device = _PREVIOUS_INPUT_NATIVE_RESOLVER
+else:
+
+    def _input_native_or_resolved_lassocv_device(self, X):
+        """Return one concrete AUTO target for the whole LassoCV fit transaction."""
+        target = _ORIGINAL_INPUT_NATIVE_DEVICE(self, X)
+        if target is not None:
+            return target
+        if isinstance(self, LassoCV) and getattr(self, "_device", None) is Device.AUTO:
+            return self._get_compute_device()
+        return None
 
 
 # Historical import path, now the class-owned implementation.
 _prepare_cv_inputs_for_resolved_device = LassoCV._prepare_cv_inputs_for_resolved_device
 
 
-@functools.wraps(_ORIGINAL_SELECT)
-def _select_lasso_alpha_cv_on_design_device(X, y, *args, **kwargs):
-    """Run GPU selector allocations on the concrete device that owns X."""
-    if _is_cupy_array(X):
-        import cupy as cp
+_PREVIOUS_SELECTOR = globals().get("_select_lasso_alpha_cv_on_design_device")
+if (
+    _PREVIOUS_SELECTOR is not None
+    and getattr(_PREVIOUS_SELECTOR, "__wrapped__", None) is _ORIGINAL_SELECT
+    and getattr(_PREVIOUS_SELECTOR, _SELECTOR_AFFINITY_MARKER, False)
+):
+    _select_lasso_alpha_cv_on_design_device = _PREVIOUS_SELECTOR
+else:
 
-        device_id = getattr(getattr(X, "device", None), "id", None)
-        if device_id is None:
-            raise RuntimeError(
-                "LassoCV CuPy selector requires a concrete design device."
-            )
-        with cp.cuda.Device(int(device_id)):
-            return _ORIGINAL_SELECT(X, y, *args, **kwargs)
+    @functools.wraps(_ORIGINAL_SELECT)
+    def _select_lasso_alpha_cv_on_design_device(X, y, *args, **kwargs):
+        """Run GPU selector allocations on the concrete device that owns X."""
+        if _is_cupy_array(X):
+            import cupy as cp
 
-    if _is_torch_array(X):
-        device = getattr(X, "device", None)
-        device_name = str(device or "")
-        if not device_name.startswith("cuda"):
-            return _ORIGINAL_SELECT(X, y, *args, **kwargs)
+            device_id = getattr(getattr(X, "device", None), "id", None)
+            if device_id is None:
+                raise RuntimeError(
+                    "LassoCV CuPy selector requires a concrete design device."
+                )
+            with cp.cuda.Device(int(device_id)):
+                return _ORIGINAL_SELECT(X, y, *args, **kwargs)
 
-        import torch
+        if _is_torch_array(X):
+            device = getattr(X, "device", None)
+            device_name = str(device or "")
+            if not device_name.startswith("cuda"):
+                return _ORIGINAL_SELECT(X, y, *args, **kwargs)
 
-        with torch.cuda.device(device):
-            return _ORIGINAL_SELECT(X, y, *args, **kwargs)
+            import torch
 
-    return _ORIGINAL_SELECT(X, y, *args, **kwargs)
+            with torch.cuda.device(device):
+                return _ORIGINAL_SELECT(X, y, *args, **kwargs)
+
+        return _ORIGINAL_SELECT(X, y, *args, **kwargs)
 
 
 def install_lassocv_device_affinity_contract():
     """Install only the still-shared AUTO fit-device resolver."""
-    global _INSTALLED_API_CONTRACT
+    global _INSTALLED_API_CONTRACT, _ORIGINAL_INPUT_NATIVE_DEVICE
     current_resolver = _api_contract._input_native_device
     if getattr(current_resolver, _AUTO_REFIT_MARKER, False):
         _INSTALLED_API_CONTRACT = _api_contract
@@ -194,6 +221,7 @@ def install_lassocv_device_affinity_contract():
         != _api_contract.__name__
     ):
         return
+    _ORIGINAL_INPUT_NATIVE_DEVICE = current_resolver
     setattr(
         _input_native_or_resolved_lassocv_device,
         _AUTO_REFIT_MARKER,
@@ -213,10 +241,13 @@ def install_lassocv_device_affinity_contract():
 # canonical identity/docstring/pickling metadata. Only the AUTO fit resolver
 # still needs installation.
 setattr(_select_lasso_alpha_cv_on_design_device, _SELECTOR_AFFINITY_MARKER, True)
-if getattr(
-    _lasso_impl._select_lasso_alpha_cv,
-    "_statgpu_canonical_select_lasso_alpha_cv",
-    False,
+if (
+    getattr(
+        _lasso_impl._select_lasso_alpha_cv,
+        "_statgpu_canonical_select_lasso_alpha_cv",
+        None,
+    )
+    is _lasso_impl._select_lasso_alpha_cv
 ):
     functools.update_wrapper(
         _lasso_impl._select_lasso_alpha_cv,

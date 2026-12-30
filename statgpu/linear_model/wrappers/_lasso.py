@@ -1514,7 +1514,9 @@ def _select_lasso_alpha_cv(X, y, *args, **kwargs):
     return affinity._select_lasso_alpha_cv_on_design_device(X, y, *args, **kwargs)
 
 
-_select_lasso_alpha_cv._statgpu_canonical_select_lasso_alpha_cv = True
+_select_lasso_alpha_cv._statgpu_canonical_select_lasso_alpha_cv = (
+    _select_lasso_alpha_cv
+)
 
 
 def _select_lasso_alpha_cv_unweighted(

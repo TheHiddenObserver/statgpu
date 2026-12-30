@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._distributions_backend import TDistributionBase
 from ._reference_distribution import two_sided_reference_inference
 
 
