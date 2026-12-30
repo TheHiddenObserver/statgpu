@@ -68,7 +68,7 @@ Inspect and reuse:
 - `statgpu.backends` for NumPy/CuPy/Torch routing and device semantics;
 - existing linear-model and formula/model-matrix infrastructure where its contract is appropriate;
 - existing ANOVA and inference implementations for analysis rather than duplication;
-- existing randomization, permutation, and resampling utilities where their statistical semantics match;
+- existing permutation and resampling utilities (`statgpu.inference.permutation_test`, `statgpu.inference.bootstrap_statistic`) where their statistical semantics match;
 - established result-container, validation, and documentation conventions.
 
 External projects are references and optional interoperability targets, not automatic runtime dependencies.
@@ -101,7 +101,7 @@ These are not necessarily all separate public algorithms. Some may be shared dat
 | Paired and blocked designs | Paired comparison, RCBD | Remove nuisance variation through blocking | Core design representation |
 | Latin and row-column designs | Latin square, Graeco-Latin, row-column | Control multiple blocking factors | Classical constructor |
 | Incomplete block designs | BIBD and general incomplete blocks | Handle limited block capacity | Specialized combinatorial design |
-| Full factorial designs | \(2^k\), \(s^k\), general factorial | Estimate main effects and interactions | Classical constructor and model-matrix utility |
+| Full factorial designs | $2^k$, $s^k$, general factorial | Estimate main effects and interactions | Classical constructor and model-matrix utility |
 | Fractional factorial designs | Regular fractions, generators, defining relations, resolution | Reduce run count with controlled aliasing | Classical constructor and alias diagnostics |
 | Screening designs | Plackett–Burman, definitive screening, supersaturated designs | Identify influential factors economically | Screening-specific design and analysis boundary |
 | Response-surface designs | CCD, Box–Behnken, central composite variants, augmentation | Estimate curvature and optimize a response | Classical constructor and model support |
@@ -132,12 +132,12 @@ OED is a family of optimization problems, not a single D-optimal algorithm.
 
 | Criterion | Canonical objective (linear-model setting) | Target |
 |---|---|---|
-| D-optimality | Maximize \(\det(M)\), or \(\log\det(M)\) | Joint parameter precision / confidence-ellipsoid volume |
-| A-optimality | Minimize \(\operatorname{tr}(M^{-1})\) | Average parameter variance |
-| E-optimality | Maximize \(\lambda_{\min}(M)\) | Worst-estimated parameter direction |
+| D-optimality | Maximize $\det(M)$, or $\log\det(M)$ | Joint parameter precision / confidence-ellipsoid volume |
+| A-optimality | Minimize $\operatorname{tr}(M^{-1})$ | Average parameter variance |
+| E-optimality | Maximize $\lambda_{\min}(M)$ | Worst-estimated parameter direction |
 | G-optimality | Minimize maximum prediction variance over a declared region | Worst-case prediction precision |
 | I-optimality | Minimize integrated prediction variance over a declared region | Average prediction precision |
-| c-optimality | Minimize \(\operatorname{Var}(c^\top\widehat{\beta})\) | Precision for a target contrast |
+| c-optimality | Minimize $\operatorname{Var}(c^\top\widehat{\beta})$ | Precision for a target contrast |
 | V-optimality | Minimize average prediction variance over specified prediction points | Prediction performance on a target set |
 
 The roadmap must distinguish parameter-estimation criteria from prediction criteria. The prediction region, model basis, and normalization must be part of the public contract for G/I/V criteria.
@@ -270,7 +270,7 @@ GPU support is a repository-wide default for new shared numerical/statistical ca
 
 ### Likely high-value parallel workloads
 
-- batched (X^	op W X) or information-matrix construction across many candidate designs;
+- batched $X^\top W X$ or information-matrix construction across many candidate designs;
 - evaluation of many candidate exchanges or multi-start designs in bounded batches;
 - Monte Carlo evaluation of design operating characteristics, power, bias, and coverage;
 - large-scale simulation-based design comparison;
@@ -282,14 +282,14 @@ GPU support is a repository-wide default for new shared numerical/statistical ca
 - small factorial and Latin-square constructors;
 - irregular combinatorial enumeration;
 - algorithms with a serial exchange loop and frequent host-side argmax/synchronization;
-- small (p), small candidate sets, and low run counts;
+- small $p$, small candidate sets, and low run counts;
 - metadata-heavy randomization and design serialization.
 
 ### Required performance questions
 
 For each candidate feature, measure rather than assume:
 
-- candidate count (m), model dimension (p), run count (n);
+- candidate count $m$, model dimension $p$, run count $n$;
 - number of candidate designs, starts, and optimization iterations;
 - matrix sizes and temporary memory;
 - host/device transfer and scalar synchronization counts;
@@ -489,7 +489,7 @@ Do not advertise a design family because a constructor function exists. Validate
 
 ## 10. Current repository priority and scheduling boundary
 
-The current repository roadmap prioritizes correctness and evidence work, including the Gaussian inference backend-native lane (#127) and dependent evidence work. This DOE roadmap is a proposed future capability map only.
+Current development sequencing is governed by `dev/plans/ROADMAP.md` and live GitHub issues and pull requests (note that `dev/plans/ROADMAP.md` was last reconciled at `0.2.5`, before PR #129 merged backend-native Gaussian inference work for `#127`), with correctness and evidence work taking priority over new model families. This DOE roadmap is a proposed future capability map only.
 
 It does not:
 
@@ -505,8 +505,8 @@ After the full roadmap is reviewed and accepted, the next planning step is a sep
 ## 11. References and ecosystem sources
 
 1. Huan, X., Jagalur, J., & Marzouk, Y. (2024). “Optimal experimental design: Formulations and computations.” *Acta Numerica*, 33, 715–840. https://doi.org/10.1017/S0962492924000023. A broad modern survey of classical and Bayesian OED, design criteria, computational estimation, discrete/continuous optimization, and sequential policies.
-2. “A review on model-based design of experiments for parameter precision – Open challenges, trends and future perspectives.” *Chemical Engineering Science*, 319 (2026), 122347. https://doi.org/10.1016/j.ces.2025.122347. A recent review of model-based design for parameter precision and industrial model calibration.
-3. “Current State and Prospects of R-Packages for the Design of Experiments.” *The R Journal* (2024). https://journal.r-project.org/articles/RJ-2024-013/. A comparative overview of the breadth and fragmentation of the DOE software ecosystem.
+2. Geremia, M., Macchietto, S., & Bezzo, F. (2026). “A review on model-based design of experiments for parameter precision – Open challenges, trends and future perspectives.” *Chemical Engineering Science*, 319, 122347. https://doi.org/10.1016/j.ces.2025.122347. A recent review of model-based design for parameter precision and industrial model calibration.
+3. Tanaka, E., & Amaliah, D. (2024). “Current State and Prospects of R-Packages for the Design of Experiments.” *The R Journal*, 16(2), 27–41. https://journal.r-project.org/articles/RJ-2024-013/. A comparative overview of the breadth and fragmentation of the DOE software ecosystem.
 4. Garud, S. S., Karimi, I. A., & Kraft, M. (2017). “Design of computer experiments: A review.” *Computers & Chemical Engineering*. https://doi.org/10.1016/j.compchemeng.2017.05.010.
 5. PyDOE documentation: https://pydoe.github.io/pydoe/
 6. PyOptEx documentation: https://pyoptex.readthedocs.io/
