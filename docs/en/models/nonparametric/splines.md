@@ -216,15 +216,17 @@ Spline basis functions are deterministic computational utilities. They do not pr
 using NumPy/CuPy/Torch recurrence for `error`, `constant`, `linear`, and polynomial
 `continue` modes.
 
-Current device selection has an exception: a supplied Torch tensor takes priority
-over `device`. Torch CPU inputs can leave both fitted knots and transformed features
-on CPU even with explicit `device="torch"` or `device="cuda"`. With NumPy inputs, an
-unavailable explicit accelerator can instead raise. Inspect each array in `knots_`
-and the returned basis, not just `model.device`: Torch `.device` and `.is_cuda`
-show placement, CuPy `.device` identifies the GPU, and NumPy arrays are on CPU.
-If CUDA execution is required, reject CPU outputs before using them. For a
-predictable CPU path, use NumPy inputs with `device="cpu"`. See the
-[device guide](../../guides/device-and-memory.md) for further placement checks.
+`SplineTransformer` honors explicit `device="torch"` (Torch CUDA),
+`device="cuda"` (CuPy CUDA), and `device="cpu"` (NumPy CPU) even for Torch
+CPU input, raising when a requested accelerator is unavailable rather than
+silently running on CPU. With `device="auto"` and an automatic global device
+policy, native Torch and CuPy inputs preserve their backend and device
+placement, and `transform()` stays on the fitted backend and device. Inspect
+each array in `knots_` and the returned basis when verifying placement: Torch
+`.device` and `.is_cuda` show tensor placement, CuPy `.device` identifies the
+GPU, and NumPy arrays are on CPU. For a predictable CPU path, use NumPy inputs
+with `device="cpu"`. See the [device guide](../../guides/device-and-memory.md)
+for further placement checks.
 
 Backend choice does not itself establish numerical accuracy or speed on your workload; validate the basis and boundary behavior required by your analysis.
 
@@ -247,9 +249,8 @@ verified natural-spline construction and check analytic boundary derivatives.
 
 `SplineTransformer` takes a nonempty finite real `(n,p)` design and calculates
 float64 basis values. A vector at fit time means one feature. At transformation,
-a vector means many points for a single feature or one multivariate point;
-for Torch, the latter currently raises `TypeError`, so always pass an explicit
-`(q,p)` matrix, including `(1,p)` for one point. Outputs have shape
+a vector means many points for a single feature or one multivariate point
+(equivalent to `(1,p)`) across NumPy, CuPy, and Torch. Outputs have shape
 `(q,n_features_out_)`. Preserve feature order and use the fitted knots. For one
 feature, custom knots may also be a length-`n_knots` vector.
 

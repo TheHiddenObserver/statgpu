@@ -302,21 +302,18 @@ before fitting, and apply the density Jacobian when reporting KDE in the
 original units. See [small coordinate scales](../models/nonparametric/nonparametric.md#small-coordinate-scales)
 for the transformation, an observed counterexample, and validation limits.
 
-KDE enforces explicit accelerator requests: `device="cuda"` requires CuPy CUDA
-and `backend="auto"` or `"cupy"`; `device="torch"` requires Torch CUDA and
-`backend="auto"` or `"torch"`. Unavailable accelerators and conflicting backend
-requests raise errors rather than running on CPU. `device="cpu"` permits NumPy
-or Torch, not CuPy. With `backend="torch", device="auto"`, native tensors keep
+Both KDE and `KernelRegression` enforce explicit accelerator requests:
+`device="cuda"` requires CuPy CUDA and `backend="auto"` or `"cupy"`;
+`device="torch"` requires Torch CUDA and `backend="auto"` or `"torch"`.
+Unavailable accelerators and conflicting backend requests raise errors rather
+than running on CPU, including for CPU input. `device="cpu"` permits NumPy or
+Torch, not CuPy. With `backend="torch", device="auto"`, native tensors keep
 their device and host inputs use Torch CPU unless an explicit global device
 setting requests an accelerator. With `backend="auto"`, estimator/global device
-policy selects the library, not input type. Interval helpers expose `backend`,
-not a separate `device` argument.
-
-Kernel regression still has explicit-device exceptions: CPU inputs may remain
-on Torch CPU despite `device="torch"` or `"cuda"`, and `backend="numpy"` can
-override those requests. Verify `samples_` and prediction placement before
-requiring GPU execution. Torch `.device`/`.is_cuda` and CuPy `.device` identify
-placement; `backend_` alone does not. See [device guidance](../guides/device-and-memory.md).
+policy selects the library, not input type. Verify `samples_` and prediction
+placement via Torch `.device`/`.is_cuda` and CuPy `.device`; `backend_` alone
+does not prove CUDA placement. Interval helpers expose `backend`, not a
+separate `device` argument. See [device guidance](../guides/device-and-memory.md).
 
 
 Fitted attributes: `samples_` `(n,p)`, normalized `weights_` `(n,)`, scalar `bandwidth_factor_`, `bandwidth_info_` (selection result or `None` for numeric bandwidth), `covariance_` and `inv_covariance_` `(p,p)`, scalar `norm_const_` and `inv_norm_const_`, `kernel_`, `backend_`, `n_samples_`, and `n_features_`. `to_numpy_metadata()` returns a dictionary with `bandwidth_factor`, `bandwidth_selection`, `n_samples`, `n_features`, `backend`, `kernel`, `covariance`, `inv_covariance`, and `weights`; arrays are host NumPy arrays.
@@ -444,9 +441,8 @@ This option does not limit NumPy bootstrap or normal intervals.
 
 See [native KDE bootstrap](../guides/native-kde-bootstrap.md) for selector
 refitting, weighted resampling, RNG state consumption and memory details.
-Regression `bandwidth_per_feature` remains unsupported on Torch; use `backend="numpy"`
-with CPU arrays for those absolute widths rather than replacing them with a
-statistically different scalar factor.
+Torch kernel regression also supports scalar and vector `bandwidth_per_feature`
+with `kernel_metric="diagonal"`.
 
 ## Lower-level bandwidth selectors
 

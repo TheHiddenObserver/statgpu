@@ -182,12 +182,13 @@ $\phi(r)=r^2\log r$。径向部分的一般形式为：偶数维使用 $r^{2m-d}
 
 SplineTransformer 的节点学习和四种外推均使用 NumPy/CuPy/Torch 递推。
 
-当前设备选择存在例外：传入的 Torch 张量优先于 `device`。Torch CPU 输入即使
-搭配显式 `device="torch"` 或 `device="cuda"`，拟合节点与变换特征仍可能留在 CPU 上；
-改用 NumPy 输入时，相同的不可用加速器请求则可能报错。应检查 `knots_` 中的各数组
-与返回的基矩阵，不能只看 `model.device`：Torch 查看 `.device`、`.is_cuda`，
-CuPy 查看 `.device`，NumPy 数组位于 CPU。如果必须在 CUDA 上执行，请在使用结果前
-拒绝 CPU 输出。需要明确的 CPU 路径时，请传入 NumPy 数组并设置 `device="cpu"`。
+`SplineTransformer` 即使面对 Torch CPU 输入，也会严格执行显式 `device="torch"`
+（Torch CUDA）、`device="cuda"`（CuPy CUDA）与 `device="cpu"`（NumPy CPU），
+请求的加速器不可用时直接报错，而不会静默退回 CPU。在估计器与全局策略均为
+`device="auto"` 时，原生 Torch 与 CuPy 输入保留各自后端与设备，且 `transform()`
+始终停留在已拟合后端与设备上。核对设备位置时可检查 `knots_` 中的各数组与返回的基矩阵：
+Torch 查看 `.device`、`.is_cuda`，CuPy 查看 `.device`，NumPy 数组位于 CPU。
+需要明确的 CPU 路径时，请传入 NumPy 数组并设置 `device="cpu"`。
 更多设备检查见[设备指南](../../guides/device-and-memory.md)。
 选择后端本身不能证明分析所需的精度或速度；请针对实际数据验证基函数和边界行为。
 
@@ -206,9 +207,9 @@ CuPy 查看 `.device`，NumPy 数组位于 CPU。如果必须在 CUDA 上执行�
 
 `SplineTransformer` 接受非空、有限实数的 `(n,p)` 设计矩阵，基函数计算使用
 float64。拟合时，一维向量表示单特征；变换时，一维向量可表示单特征的多个点，
-或多特征的一个点。但后一种形式当前会在 Torch 上抛出 `TypeError`，因此请始终
-显式传入 `(q,p)` 矩阵，单个点也保留 `(1,p)` 形状。输出为 `(q,n_features_out_)`，
-须保持特征顺序并沿用拟合节点。单特征的自定义节点也可以是长度为 `n_knots` 的向量。
+或多特征的一个点（等价于 `(1,p)`），在 NumPy、CuPy 与 Torch 上均受支持。
+输出为 `(q,n_features_out_)`，须保持特征顺序并沿用拟合节点。单特征的自定义节点
+也可以是长度为 `n_knots` 的向量。
 
 <a id="strict--approx-区别"></a>
 

@@ -13,7 +13,7 @@ import functools
 import inspect
 import numpy as np
 
-from statgpu._config import Device, get_device
+from statgpu._config import Device, _get_configured_device, get_device
 from statgpu.backends import (
     get_backend,
     BackendBase,
@@ -466,9 +466,12 @@ class BaseEstimator(ABC):
         """
         compute_device = self._get_compute_device()
         device_str = compute_device.value  # 'cpu', 'cuda', or 'torch'
+        requested_device = (
+            _get_configured_device() if self._device == Device.AUTO else self._device
+        )
 
         if (
-            self._device != Device.AUTO
+            requested_device != Device.AUTO
             and compute_device == Device.CUDA
             and backend == "auto"
         ):
@@ -832,9 +835,10 @@ class BaseEstimator(ABC):
             valid resampling unit.
         strata, clusters : array-like, optional
             One nonmissing label per row, required by the selected strategy.
-            Missing cluster labels raise ValueError. Validate strata before
-            calling: NaN stratum labels can leave uninitialized batch entries
-            rather than raising clearly, producing invalid results.
+            Missing cluster labels raise ValueError, and missing ``strata``
+            labels (including ``NaN``, ``None``, or masked values) likewise
+            raise ValueError before resampling. Literal strings such as
+            ``"nan"`` remain valid string IDs.
         block_size : int, optional
             Positive moving-block length, capped at n. Sample ceil(n/b)
             starts from 0 through n-b with replacement, concatenate contiguous
@@ -871,8 +875,11 @@ class BaseEstimator(ABC):
         from statgpu.inference import bootstrap_statistic as _bootstrap_statistic
         from statgpu.inference._resampling import _validate_cluster_labels_before_cast
 
-        if str(strategy).strip().lower() == "cluster":
-            clusters = _validate_cluster_labels_before_cast(clusters)
+        strategy_n = str(strategy).strip().lower()
+        if strategy_n == "stratified":
+            strata = _validate_cluster_labels_before_cast(strata, label_name="strata")
+        elif strategy_n == "cluster":
+            clusters = _validate_cluster_labels_before_cast(clusters, label_name="clusters")
 
         arrays_use = arrays
         if len(arrays_use) == 0:
@@ -945,8 +952,9 @@ class BaseEstimator(ABC):
             not exchange whole groups. Null exchangeability is required.
         strata, groups : array-like, optional
             One nonmissing label per row, required by the selected strategy.
-            Validate before calling: NaN labels can leave uninitialized batch
-            entries rather than raising clearly, producing invalid results.
+            Missing ``strata`` or ``groups`` labels (including ``NaN``,
+            ``None``, or masked values) raise ValueError before resampling.
+            Literal strings such as ``"nan"`` remain valid string IDs.
         alternative : {'two-sided', 'greater', 'less'}, default='two-sided'
             Tail comparison; two-sided compares absolute statistic values
             relative to zero. It does not center the statistic or form an
@@ -973,6 +981,13 @@ class BaseEstimator(ABC):
         ``force_vectorized`` or ``statistic_hint``.
         """
         from statgpu.inference import permutation_test as _permutation_test
+        from statgpu.inference._resampling import _validate_cluster_labels_before_cast
+
+        strategy_n = str(strategy).strip().lower()
+        if strategy_n == "stratified":
+            strata = _validate_cluster_labels_before_cast(strata, label_name="strata")
+        elif strategy_n == "grouped":
+            groups = _validate_cluster_labels_before_cast(groups, label_name="groups")
 
         backend_name = self._resolve_inference_backend(backend)
 

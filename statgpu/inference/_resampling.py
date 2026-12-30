@@ -139,7 +139,7 @@ def _validate_cluster_snapshot_missing(value):
         raise ValueError("missing cluster label")
 
 
-def _validate_cluster_labels_before_cast(clusters):
+def _validate_cluster_labels_before_cast(clusters, *, label_name: str = "clusters"):
     """Reject missing host labels and return their reusable conversion input.
 
     Ordinary host sequences are snapshotted once so validation and backend
@@ -147,6 +147,7 @@ def _validate_cluster_labels_before_cast(clusters):
     Native arrays and custom conversion protocols retain their existing path.
     Already-stringified labels remain literal IDs.
     """
+    missing_msg = f"{label_name} must contain one nonmissing label per row"
     # Backend conversion owns top-level .get() and .detach().cpu().numpy()
     # inputs, including present-but-invalid attributes. Do not execute them or
     # replace their result/error with sequence iteration. These hooks do not
@@ -161,12 +162,19 @@ def _validate_cluster_labels_before_cast(clusters):
     scalar_leaves = []
     if isinstance(clusters, np.ndarray):
         if _has_masked_cluster_value(clusters):
-            raise ValueError("clusters must contain one nonmissing label per row")
+            raise ValueError(missing_msg)
         if clusters.dtype.kind != "O":
             return clusters
         labels = clusters
     elif _is_plain_host_cluster_sequence(clusters):
-        snapshot = _snapshot_host_cluster_sequence(clusters, scalar_leaves=scalar_leaves)
+        try:
+            snapshot = _snapshot_host_cluster_sequence(clusters, scalar_leaves=scalar_leaves)
+        except ValueError as exc:
+            if label_name != "clusters" and "non-cyclic sequence" in str(exc):
+                raise ValueError(
+                    f"{label_name} must be a non-cyclic sequence of row labels"
+                ) from exc
+            raise
     else:
         return clusters
     try:
@@ -179,7 +187,7 @@ def _validate_cluster_labels_before_cast(clusters):
             raise ValueError("missing cluster label")
     except (TypeError, ValueError) as exc:
         # pandas.NA has ambiguous truth, while NaN/NaT are not self-equal.
-        raise ValueError("clusters must contain one nonmissing label per row") from exc
+        raise ValueError(missing_msg) from exc
     # Infer from the retained raw values, rather than labels.tolist(): object
     # coercion can widen nested float32 scalars and change mixed string IDs.
     if snapshot is None:
@@ -191,7 +199,7 @@ def _validate_cluster_labels_before_cast(clusters):
         try:
             _validate_cluster_snapshot_missing(converted)
         except (TypeError, ValueError) as exc:
-            raise ValueError("clusters must contain one nonmissing label per row") from exc
+            raise ValueError(missing_msg) from exc
     return converted
 
 
@@ -254,8 +262,13 @@ def _validate_fastpath_hint(statistic_hint: Optional[str]) -> Optional[str]:
     return hint
 
 
-def _mean_batch_stat(samples_batch, backend):
-    return backend.xp.mean(samples_batch, axis=-1, dtype=backend.float64)
+def _mean_batch_stat(samples_batch, backend, *, batched: bool = True):
+    """Compute overall float64 mean per resample across all non-batch axes."""
+    if batched:
+        flat = samples_batch.reshape(int(samples_batch.shape[0]), -1)
+    else:
+        flat = samples_batch.reshape(-1)
+    return backend.xp.mean(flat, axis=-1, dtype=backend.float64)
 
 
 def _select_single_feature_vector(X, backend):
@@ -883,6 +896,46 @@ def _bootstrap_indices_iid(rng, n: int, backend_name: str, device: str = "cuda")
     return _rng_integers(rng, 0, n, size=n, backend_name=backend_name, device=device)
 
 
+def _group_validated_labels(
+    labels,
+    n: int,
+    backend,
+    backend_name: str,
+    *,
+    label_name: str,
+    length_error: str,
+):
+    """Validate grouping labels for missingness and full row coverage."""
+    labels = _validate_cluster_labels_before_cast(labels, label_name=label_name)
+    labels_arr = backend.asarray(labels).reshape(-1)
+    if int(labels_arr.shape[0]) != n:
+        raise ValueError(length_error)
+    if backend_name == "numpy" and labels_arr.dtype.kind == "O":
+        # Also cover generic host array-likes that only reveal their
+        # object labels through __array__; native GPU arrays never enter.
+        _validate_cluster_labels_before_cast(labels_arr, label_name=label_name)
+        # Sorting can still fail for nonmissing, incomparable objects.
+        try:
+            unique_labels = backend.xp.unique(labels_arr)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"{label_name} must contain one nonmissing label per row; "
+                "labels must be mutually comparable"
+            ) from exc
+    else:
+        unique_labels = backend.xp.unique(labels_arr)
+    rows = tuple(
+        backend.astype(backend.xp.where(labels_arr == label)[0], backend.int64)
+        for label in unique_labels
+    )
+    if len(rows) == 0:
+        raise ValueError(f"{label_name} must contain at least one group")
+    sizes = np.asarray([int(_count_elts(r)) for r in rows], dtype=np.int64)
+    if np.any(sizes == 0) or int(sizes.sum()) != n:
+        raise ValueError(f"{label_name} must contain one nonmissing label per row")
+    return rows, sizes
+
+
 def _prepare_bootstrap_state(
     n: int,
     strategy: str,
@@ -900,12 +953,14 @@ def _prepare_bootstrap_state(
     if strategy_n == "stratified":
         if strata is None:
             raise ValueError("strata is required when strategy='stratified'")
-        strata_arr = backend.asarray(strata).reshape(-1)
-        if int(strata_arr.shape[0]) != n:
-            raise ValueError("strata must have the same length as arrays")
-        labels = backend.xp.unique(strata_arr)
-        rows = tuple(backend.astype(backend.xp.where(strata_arr == label)[0], backend.int64) for label in labels)
-        sizes = np.asarray([int(_count_elts(r)) for r in rows], dtype=np.int64)
+        rows, sizes = _group_validated_labels(
+            strata,
+            n,
+            backend,
+            backend_name,
+            label_name="strata",
+            length_error="strata must have the same length as arrays",
+        )
         uniform_size = int(sizes[0]) if sizes.size > 0 and np.all(sizes == sizes[0]) else None
         rows_matrix = None
         if uniform_size is not None:
@@ -922,30 +977,14 @@ def _prepare_bootstrap_state(
     if strategy_n == "cluster":
         if clusters is None:
             raise ValueError("clusters is required when strategy='cluster'")
-        clusters = _validate_cluster_labels_before_cast(clusters)
-        clusters_arr = backend.asarray(clusters).reshape(-1)
-        if int(clusters_arr.shape[0]) != n:
-            raise ValueError("clusters must have the same length as arrays")
-        if backend_name == "numpy" and clusters_arr.dtype.kind == "O":
-            # Also cover generic host array-likes that only reveal their
-            # object labels through __array__; native GPU arrays never enter.
-            _validate_cluster_labels_before_cast(clusters_arr)
-            # Sorting can still fail for nonmissing, incomparable objects.
-            try:
-                labels = backend.xp.unique(clusters_arr)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "clusters must contain one nonmissing label per row; "
-                    "labels must be mutually comparable"
-                ) from exc
-        else:
-            labels = backend.xp.unique(clusters_arr)
-        rows = tuple(backend.astype(backend.xp.where(clusters_arr == label)[0], backend.int64) for label in labels)
-        if len(rows) == 0:
-            raise ValueError("clusters must contain at least one group")
-        sizes = np.asarray([int(_count_elts(r)) for r in rows], dtype=np.int64)
-        if np.any(sizes == 0) or int(sizes.sum()) != n:
-            raise ValueError("clusters must contain one nonmissing label per row")
+        rows, sizes = _group_validated_labels(
+            clusters,
+            n,
+            backend,
+            backend_name,
+            label_name="clusters",
+            length_error="clusters must have the same length as arrays",
+        )
         uniform_size = int(sizes[0]) if np.all(sizes == sizes[0]) else None
         rows_matrix = None
         if uniform_size is not None:
@@ -1117,8 +1156,9 @@ def bootstrap_statistic(
         and retains every row of each selected cluster. With unequal sizes the
         number of rows varies between resamples; clusters are never truncated.
     strata : array-like, optional
-        One nonmissing label per row for stratified bootstrap. Validate first:
-        NaN labels can omit rows and leave uninitialized batch entries.
+        One nonmissing label per row for stratified bootstrap. Missing labels
+        (including ``NaN``, ``None``, or masked values) raise ValueError before
+        resampling; literal strings such as ``"nan"`` remain valid string IDs.
     clusters : array-like, optional
         One nonmissing label per row for cluster bootstrap. All arrays use the
         same selected clusters, including repeated copies of a selected cluster.
@@ -1140,17 +1180,20 @@ def bootstrap_statistic(
         Backend selection. 'auto' infers from input arrays. Explicit Torch
         uses the configured Torch backend; the callback must accept its arrays.
     force_vectorized : bool, default=False
-        Reject an incompatible initial batch probe on IID, stratified, block
-        and equal-size cluster paths. After an accepted probe, a later
-        incompatible batch can still fall back to scalar calls, even when True.
-        Callbacks should handle every batch size, including a final single row.
-        Unequal-size cluster paths use scalar calls with variable row counts
-        and reject True unless statistic_hint='mean' supplies the calculation.
+        Require every batched resample call on IID, stratified, block, and
+        equal-size cluster paths (including a final one-row batch) to return
+        a vector of length ``batch_size``; any incompatible batch raises
+        ValueError instead of falling back to scalar calls. Callbacks should
+        handle every batch size, including a final single row. Unequal-size
+        cluster paths use scalar calls with variable row counts and reject
+        True unless ``statistic_hint='mean'`` supplies the calculation.
     statistic_hint : {'mean', 'pearson_corr'} or None, default=None
-        For bootstrap, ``'mean'`` replaces resample callbacks with built-in
-        means and requires one one-dimensional input array. Omit the hint for
-        matrices. The observed callback must compute the same mean; equivalence
-        is not checked. ``'pearson_corr'`` does not accelerate bootstrap.
+        For bootstrap, ``'mean'`` replaces resample callbacks with the built-in
+        overall mean across all non-batch axes (preserving rows as the
+        resampling unit) for a single input array of shape ``(n,)``, ``(n, 1)``,
+        or ``(n, p)``. Multiple arrays raise ValueError. The observed callback
+        must compute the same overall mean; equivalence is not checked.
+        ``'pearson_corr'`` does not accelerate bootstrap.
 
     Returns
     -------
@@ -1164,8 +1207,11 @@ def bootstrap_statistic(
     n_boot = _validate_n_resamples(n_resamples)
     level = _validate_confidence_level(confidence_level)
 
-    if str(strategy).strip().lower() == "cluster":
-        clusters = _validate_cluster_labels_before_cast(clusters)
+    strategy_pre = str(strategy).strip().lower()
+    if strategy_pre == "stratified":
+        strata = _validate_cluster_labels_before_cast(strata, label_name="strata")
+    elif strategy_pre == "cluster":
+        clusters = _validate_cluster_labels_before_cast(clusters, label_name="clusters")
 
     backend_name = _resolve_backend(backend, *arrays, strata, clusters)
     backend = get_backend(backend_name)
@@ -1182,10 +1228,8 @@ def bootstrap_statistic(
     if not np.isfinite(observed):
         raise ValueError("statistic must return a finite scalar for the observed sample")
     fastpath_hint = _validate_fastpath_hint(statistic_hint)
-    if fastpath_hint == "mean" and (
-        len(arrays_xp) != 1 or arrays_xp[0].ndim != 1
-    ):
-        raise ValueError("statistic_hint='mean' requires a single one-dimensional input array")
+    if fastpath_hint == "mean" and len(arrays_xp) != 1:
+        raise ValueError("statistic_hint='mean' requires a single input array")
     bootstrap_state = _prepare_bootstrap_state(
         n,
         strategy,
@@ -1203,7 +1247,7 @@ def bootstrap_statistic(
         raise ValueError(
             "force_vectorized=True requires equal-size clusters; use "
             "force_vectorized=False for scalar calls with variable row counts "
-            "or statistic_hint='mean' for a one-dimensional mean"
+            "or statistic_hint='mean' for an overall mean"
         )
 
     if backend_name == "torch":
@@ -1222,8 +1266,6 @@ def bootstrap_statistic(
             cur = int(idx_batch.shape[0])
 
             if fastpath_hint == "mean":
-                if len(arrays_xp) != 1:
-                    raise ValueError("statistic_hint='mean' requires a single input array")
                 sampled_batch = arrays_xp[0][idx_batch]
                 samples[write_pos : write_pos + cur] = _mean_batch_stat(sampled_batch, backend)
                 write_pos += cur
@@ -1238,12 +1280,12 @@ def bootstrap_statistic(
                         vectorized_mode = True
                         write_pos += cur
                         continue
+                    if force_vectorized:
+                        raise ValueError(
+                            "force_vectorized=True but statistic did not return "
+                            "a vector of length batch_size"
+                        )
                     if vectorized_mode is None:
-                        if force_vectorized:
-                            raise ValueError(
-                                "force_vectorized=True but statistic did not return "
-                                "a vector of length batch_size"
-                            )
                         vectorized_mode = False
                 for j in range(cur):
                     samples[write_pos + j] = _coerce_sample_value(statistic(sampled_batch[j]), backend)
@@ -1261,12 +1303,12 @@ def bootstrap_statistic(
                         vectorized_mode = True
                         write_pos += cur
                         continue
+                    if force_vectorized:
+                        raise ValueError(
+                            "force_vectorized=True but statistic did not return "
+                            "a vector of length batch_size"
+                        )
                     if vectorized_mode is None:
-                        if force_vectorized:
-                            raise ValueError(
-                                "force_vectorized=True but statistic did not return "
-                                "a vector of length batch_size"
-                            )
                         vectorized_mode = False
                 for j in range(cur):
                     sampled_args = [arr[j] for arr in sampled_args_batch]
@@ -1290,8 +1332,6 @@ def bootstrap_statistic(
             cur = int(idx_batch.shape[0])
 
             if fastpath_hint == "mean":
-                if len(arrays_xp) != 1:
-                    raise ValueError("statistic_hint='mean' requires a single input array")
                 sampled_batch = arrays_xp[0][idx_batch]
                 samples[write_pos : write_pos + cur] = _mean_batch_stat(sampled_batch, backend)
                 write_pos += cur
@@ -1306,12 +1346,12 @@ def bootstrap_statistic(
                         vectorized_mode = True
                         write_pos += cur
                         continue
+                    if force_vectorized:
+                        raise ValueError(
+                            "force_vectorized=True but statistic did not return "
+                            "a vector of length batch_size"
+                        )
                     if vectorized_mode is None:
-                        if force_vectorized:
-                            raise ValueError(
-                                "force_vectorized=True but statistic did not return "
-                                "a vector of length batch_size"
-                            )
                         vectorized_mode = False
                 for j in range(cur):
                     samples[write_pos + j] = _coerce_sample_value(statistic(sampled_batch[j]), backend)
@@ -1329,12 +1369,12 @@ def bootstrap_statistic(
                         vectorized_mode = True
                         write_pos += cur
                         continue
+                    if force_vectorized:
+                        raise ValueError(
+                            "force_vectorized=True but statistic did not return "
+                            "a vector of length batch_size"
+                        )
                     if vectorized_mode is None:
-                        if force_vectorized:
-                            raise ValueError(
-                                "force_vectorized=True but statistic did not return "
-                                "a vector of length batch_size"
-                            )
                         vectorized_mode = False
                 for j in range(cur):
                     sampled_args = [arr[j] for arr in sampled_args_batch]
@@ -1351,7 +1391,7 @@ def bootstrap_statistic(
             )
             sampled_args = [arr[idx] for arr in arrays_xp]
             if fastpath_hint == "mean":
-                samples[i] = _mean_batch_stat(sampled_args[0], backend)
+                samples[i] = _mean_batch_stat(sampled_args[0], backend, batched=False)
             else:
                 samples[i] = _coerce_sample_value(statistic(*sampled_args), backend)
 
@@ -1425,23 +1465,25 @@ def _prepare_permutation_state(
         return {"strategy": strategy_n, "n_samples": int(n)}
 
     if strategy_n in ("stratified", "grouped"):
+        key = "strata" if strategy_n == "stratified" else "groups"
         labels = strata if strategy_n == "stratified" else groups
         if labels is None:
-            key = "strata" if strategy_n == "stratified" else "groups"
             raise ValueError(f"{key} is required when strategy='{strategy_n}'")
 
-        labels_arr = backend.asarray(labels).reshape(-1)
-        if int(labels_arr.shape[0]) != n:
-            raise ValueError("labels must have same length as y")
-
-        unique_labels = backend.xp.unique(labels_arr)
-        label_rows = tuple(backend.astype(backend.xp.where(labels_arr == label)[0], backend.int64) for label in unique_labels)
+        label_rows, sizes = _group_validated_labels(
+            labels,
+            n,
+            backend,
+            backend_name,
+            label_name=key,
+            length_error="labels must have same length as y",
+        )
 
         dense_label_rows = None
         dense_valid_mask = None
         dense_valid_flat = None
         dense_pos_valid = None
-        label_sizes = tuple(int(_count_elts(pos)) for pos in label_rows)
+        label_sizes = tuple(int(s) for s in sizes.tolist())
 
         # Build a dense label matrix for CuPy when groups are not too ragged.
         if backend_name == "cupy" and len(label_sizes) > 0:
@@ -1506,11 +1548,13 @@ def permutation_test(
     strategy : {'iid', 'stratified', 'grouped'}, default='iid'
         Permutation strategy. 'grouped' permutes within groups.
     strata : array-like, optional
-        One nonmissing label per row for strategy='stratified'. Validate first:
-        NaN labels can leave uninitialized responses and invalid finite results.
+        One nonmissing label per row for strategy='stratified'. Missing labels
+        (including ``NaN``, ``None``, or masked values) raise ValueError before
+        resampling; literal strings such as ``"nan"`` remain valid string IDs.
     groups : array-like, optional
-        One nonmissing label per row for strategy='grouped'. The same missing-
-        label limitation applies as for strata.
+        One nonmissing label per row for strategy='grouped'. Missing labels
+        (including ``NaN``, ``None``, or masked values) raise ValueError before
+        resampling; literal strings such as ``"nan"`` remain valid string IDs.
     alternative : {'two-sided', 'greater', 'less'}, default='two-sided'
         Alternative hypothesis. Two-sided compares absolute values relative
         to zero; the statistic must encode null-centered extremeness. The
@@ -1523,10 +1567,11 @@ def permutation_test(
         Backend selection. 'auto' infers from input arrays. Explicit Torch
         uses the configured Torch backend; the callback must accept its arrays.
     force_vectorized : bool, default=False
-        Reject an incompatible initial batch probe on IID, stratified and
-        grouped paths. After an accepted probe, a later incompatible batch can
-        still fall back to scalar calls, even when True. Callbacks should handle
-        every batch size, including a final single row.
+        Require every batched permutation call on IID, stratified, and grouped
+        paths (including a final one-row batch) to return a vector of length
+        ``batch_size``; any incompatible batch raises ValueError instead of
+        falling back to scalar calls. Callbacks should handle every batch
+        size, including a final single row.
     statistic_hint : {'mean', 'pearson_corr'} or None, default=None
         For permutation, ``'pearson_corr'`` replaces resample callbacks with
         built-in correlations on all strategies and requires X shaped (n,)
@@ -1544,6 +1589,12 @@ def permutation_test(
     alt = str(alternative).strip().lower()
     if alt not in ("two-sided", "greater", "less"):
         raise ValueError("alternative must be one of: 'two-sided', 'greater', 'less'")
+
+    strategy_pre = str(strategy).strip().lower()
+    if strategy_pre == "stratified":
+        strata = _validate_cluster_labels_before_cast(strata, label_name="strata")
+    elif strategy_pre == "grouped":
+        groups = _validate_cluster_labels_before_cast(groups, label_name="groups")
 
     backend_name = _resolve_backend(backend, X, y, strata, groups)
     backend = get_backend(backend_name)
@@ -1617,12 +1668,12 @@ def permutation_test(
                     vectorized_mode = True
                     write_pos += cur
                     continue
+                if force_vectorized:
+                    raise ValueError(
+                        "force_vectorized=True but statistic did not return "
+                        "a vector of length batch_size"
+                    )
                 if vectorized_mode is None:
-                    if force_vectorized:
-                        raise ValueError(
-                            "force_vectorized=True but statistic did not return "
-                            "a vector of length batch_size"
-                        )
                     vectorized_mode = False
             for j in range(cur):
                 samples[write_pos + j] = _coerce_sample_value(statistic(X_arr, y_perm_batch[j]), backend)
@@ -1659,12 +1710,12 @@ def permutation_test(
                     vectorized_mode = True
                     write_pos += cur
                     continue
+                if force_vectorized:
+                    raise ValueError(
+                        "force_vectorized=True but statistic did not return "
+                        "a vector of length batch_size"
+                    )
                 if vectorized_mode is None:
-                    if force_vectorized:
-                        raise ValueError(
-                            "force_vectorized=True but statistic did not return "
-                            "a vector of length batch_size"
-                        )
                     vectorized_mode = False
 
             for j in range(cur):

@@ -130,12 +130,20 @@ def test_unequal_cluster_mean_hint_uses_actual_rows_only(force_vectorized):
 
 
 @pytest.mark.parametrize("shape", [(4, 1), (4, 2)])
-def test_cluster_mean_hint_rejects_non_vector_inputs(shape):
-    with pytest.raises(ValueError, match="single one-dimensional input array"):
-        bootstrap_statistic(
-            np.mean, np.ones(shape), clusters=[0, 0, 0, 1], strategy="cluster",
-            n_resamples=5, backend="numpy", statistic_hint="mean",
-        )
+def test_cluster_mean_hint_supports_matrix_inputs(shape):
+    values = np.arange(float(np.prod(shape))).reshape(shape)
+    labels = [0, 0, 0, 1]
+    hinted = bootstrap_statistic(
+        np.mean, values, clusters=labels, strategy="cluster",
+        n_resamples=25, random_state=7, backend="numpy", statistic_hint="mean",
+    )
+    ordinary = bootstrap_statistic(
+        np.mean, values, clusters=labels, strategy="cluster",
+        n_resamples=25, random_state=7, backend="numpy",
+    )
+    np.testing.assert_allclose(hinted.samples, ordinary.samples)
+    expected = [values[idx].mean() for idx in _reference_indices(labels, 7, 25)]
+    np.testing.assert_allclose(hinted.samples, expected)
 
 
 def test_ragged_force_vectorized_rejects_before_any_resample_callback():

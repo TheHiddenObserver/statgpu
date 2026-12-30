@@ -1,7 +1,7 @@
 # 设备与 GPU 内存
 
 > 语言：中文\
-> 最后更新：2026-12-26\
+> 最后更新：2026-12-30\
 > 页面定位：设备选择与 GPU 内存控制\
 > 切换：[English](../../en/guides/device-and-memory.md)
 
@@ -16,7 +16,7 @@
 - `device="torch"`：使用 Torch 在 CUDA GPU 上计算。
 - `device="auto"`：由估计器结合全局设置选择后端。
 
-这些估计器显式请求 `"cuda"` 或 `"torch"` 时，如果对应的 CUDA 后端不可用，会报错。需要 CPU 计算时请设置 `device="cpu"`；允许自动选择时可用 `device="auto"`。部分核方法与样条估计器对这些设置的处理有所不同；依赖 GPU 执行前，请先阅读[例外与设备检查方法](#current-smoothing-and-spline-exceptions)。
+这些估计器显式请求 `"cuda"` 或 `"torch"` 时，如果对应的 CUDA 后端不可用，会报错。需要 CPU 计算时请设置 `device="cpu"`；允许自动选择时可用 `device="auto"`。关于核方法、样条及核特征的设备规则与输出边界，请先阅读[核方法与样条设备检查方法](#current-smoothing-and-spline-exceptions)。
 
 以下示例在 CPU 上运行，无需安装 CuPy 或 Torch：
 
@@ -56,13 +56,13 @@ print(predictions)
 
 <a id="current-smoothing-and-spline-exceptions"></a>
 
-## 核方法与样条例外：检查数组所在设备
+## 核方法与样条设备规则：检查数组所在设备
 
-请区分 KDE 的严格设备请求与其他估计器仍存在的例外：
+请同时区分严格设备请求与主机报告边界：
 
 - `KernelDensityEstimator`（含 `KDE`）执行上述显式加速器规则；`backend="torch", device="cpu"` 仍可使用 Torch CPU。原生 bootstrap 在设备计算后返回 NumPy 结果数组，见[原生 KDE bootstrap](native-kde-bootstrap.md)。
-- 核回归仍有以下例外：`KernelRegression`（含 `KernelRegressionRegressor`）处理 NumPy 或 Torch CPU 输入时，即使设置 `device="torch"` 且 `backend="auto"` 或 `"torch"`，仍可能在 Torch CPU 上拟合。显式 `backend="torch"` 搭配 `device="cuda"` 也可能在 CPU 上执行；显式 `backend="numpy"` 会覆盖这两种 GPU 请求。使用 `device="cuda", backend="auto"` 时，如果 CuPy 不可用而 Torch CUDA 可用，这些估计器可能选择 Torch，但 CPU 输入仍可能留在 CPU 上。
-- `SplineTransformer` 会保留传入 Torch 张量所在的设备。因此，Torch CPU 输入即使搭配 `device="torch"` 或 `"cuda"`，拟合节点与变换特征仍可能留在 CPU 上。相同设置改用 NumPy 输入时，如果请求的加速器不可用，则可能报错。
+- `KernelRegression`（含 `KernelRegressionRegressor`）执行与 `KernelDensityEstimator` 相同的显式加速器规则：`device="cuda"` 要求 CuPy CUDA 且配合 `backend="auto"` 或 `"cupy"`，`device="torch"` 要求 Torch CUDA 且配合 `backend="auto"` 或 `"torch"`，冲突组合（如 `backend="numpy"` 搭配 `device="cuda"` 或 `"torch"`）抛出 `ValueError`，加速器不可用时直接报错而不会退回 CPU。`backend="torch", device="cpu"` 或 `backend="torch", device="auto"` 配合 CPU 输入仍可使用 Torch CPU。
+- `SplineTransformer` 即使面对 Torch CPU 输入，也会严格执行显式 `device="torch"`（Torch CUDA）、`device="cuda"`（CuPy CUDA）与 `device="cpu"`（NumPy CPU），请求的加速器不可用时直接报错；在估计器与全局策略均为 `device="auto"` 时，原生 Torch 与 CuPy 输入保留各自后端与设备，且 `transform()` 始终停留在已拟合后端与设备上。
 - `KernelPCA` 与 `Nystroem` 拒绝不可用的显式加速器，并将拟合／变换输入放到所选后端。数值分解不静默转到 CPU 重试；公开 NumPy 拟合数组仍是报告／存储边界。
 
 请检查这些方法实际使用和返回的数组：

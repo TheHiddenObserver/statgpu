@@ -143,7 +143,7 @@ def test_public_resampling_help_warns_about_missing_labels(function):
     text = inspect.getdoc(function)
     assert 'nonmissing' in text
     assert 'NaN' in text
-    assert 'uninitialized' in text
+    assert 'ValueError' in text
 
 
 # Intended public provenance contract; do not enshrine today's None fields as a

@@ -64,9 +64,17 @@ def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
     if d in ("numpy", "cpu"):
         return "numpy"
     if d == "torch":
-        return "torch"
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return "torch"
+        except Exception:
+            pass
+        raise RuntimeError(
+            "device='torch' requires torch.cuda.is_available() to be True; "
+            "no CPU fallback is performed. Use device='auto' for automatic selection."
+        )
     if d in ("cuda", "gpu"):
-        # Check if Torch is available and has CUDA
         if prefer_torch:
             try:
                 import torch
@@ -74,37 +82,34 @@ def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
                     return "torch"
             except Exception:
                 pass
-        # Otherwise try CuPy
+            raise RuntimeError(
+                f"device='{device}' requires a working torch CUDA backend; "
+                "no CPU fallback is performed. Use device='auto' for automatic selection."
+            )
         try:
             import cupy as cp
-            _ = int(cp.cuda.runtime.getDeviceCount())
-            return "cupy"
-        except Exception:
-            # Fallback to Torch if CuPy unavailable
-            if not prefer_torch:
-                try:
-                    import torch
-                    if torch.cuda.is_available():
-                        return "torch"
-                except Exception:
-                    pass
-            raise RuntimeError(
-                f"No GPU backend (CuPy or Torch CUDA) is available for "
-                f"device='{device}'. Use device='auto' to fall back to CPU."
-            )
-    # Default: prefer CuPy, then Torch, then NumPy
-    try:
-        import cupy as cp
-        _ = int(cp.cuda.runtime.getDeviceCount())
-        return "cupy"
-    except Exception:
-        try:
-            import torch
-            if torch.cuda.is_available():
-                return "torch"
+            if int(cp.cuda.runtime.getDeviceCount()) > 0:
+                return "cupy"
         except Exception:
             pass
-        return "numpy"
+        raise RuntimeError(
+            f"device='{device}' requires a working cupy CUDA backend; "
+            "no CPU or Torch fallback is performed. Use device='auto' for automatic selection."
+        )
+    # Default ('auto'): prefer CuPy, then Torch CUDA, then NumPy
+    try:
+        import cupy as cp
+        if int(cp.cuda.runtime.getDeviceCount()) > 0:
+            return "cupy"
+    except Exception:
+        pass
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return "torch"
+    except Exception:
+        pass
+    return "numpy"
 
 
 def _normalize_kernel_name(kernel: str) -> str:
@@ -182,18 +187,43 @@ def _kernel_values_from_quad(quad, kernel_name: str, xp):
 def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
     """Convert public inputs without exporting backend-native numeric arrays."""
     _require_real_array(values, name)
-    if getattr(xp, "__name__", "") == "torch" and isinstance(values, np.ndarray):
-        # Torch does not support wrapping a reversed NumPy view. Copy only
-        # caller-provided host storage, never native accelerator arrays.
-        if any(stride < 0 for stride in values.strides):
-            values = values.copy()
-    if getattr(xp, "__name__", "") == "cupy":
+    xp_name = getattr(xp, "__name__", "")
+    if xp_name == "numpy":
+        if hasattr(values, "get"):
+            values = values.get()
+        elif _torch_dev(values) is not None:
+            values = values.detach().resolve_conj().resolve_neg().cpu().double().numpy()
+        return np.asarray(values, dtype=np.float64)
+    if xp_name == "torch":
+        if isinstance(values, np.ndarray):
+            # Torch does not support wrapping a reversed NumPy view. Copy only
+            # caller-provided host storage, never native accelerator arrays.
+            if any(stride < 0 for stride in values.strides):
+                values = values.copy()
+        elif hasattr(values, "get"):
+            from statgpu.backends._utils import _cupy_to_torch_dlpack
+            target = _torch_dev(ref_arr)
+            tensor = _cupy_to_torch_dlpack(
+                values, device=str(target) if target is not None else None
+            )
+            if tensor is not None:
+                return tensor.to(dtype=xp.float64)
+            values = values.get()
+    if xp_name == "cupy":
         source_device = _torch_dev(values)
-        if source_device is not None and source_device.type == "cpu":
-            # CuPy cannot consume Torch CPU storage/dtypes directly. Export
-            # only host tensors, resolving logical views and NumPy-unsupported
-            # dtypes (e.g. bfloat16) without moving accelerator data to CPU.
-            values = values.detach().resolve_conj().resolve_neg().double().numpy()
+        if source_device is not None:
+            if source_device.type == "cpu":
+                # CuPy cannot consume Torch CPU storage/dtypes directly. Export
+                # only host tensors, resolving logical views and NumPy-unsupported
+                # dtypes (e.g. bfloat16) without moving accelerator data to CPU.
+                values = values.detach().resolve_conj().resolve_neg().double().numpy()
+            else:
+                from statgpu.backends._utils import _torch_to_cupy_dlpack
+                arr = _torch_to_cupy_dlpack(values)
+                if arr is not None:
+                    values = arr
+                else:
+                    values = values.detach().resolve_conj().resolve_neg().cpu().double().numpy()
         target = getattr(getattr(ref_arr, "device", None), "id", None)
         if target is not None:
             return _cupy_asarray_on_device(values, target, dtype=xp.float64)

@@ -156,7 +156,7 @@ print(torch_predictions.device)
 
 - `device="auto"` 是选择策略，不是速度保证。采用通用设备处理的估计器会读取全局设置；调用 `set_device("torch")` 后，自动选择的估计器仍可能要求 Torch CUDA。部分模型还有按工作量决定设备的逻辑，详见[全局与模型设备设置](device-and-memory.md#全局设置与估计器设置)。
 - 函数的 `backend="torch"` 与估计器的 `device="torch"` 含义不同，部分函数支持 Torch CPU。
-- 核回归、样条以及核特征的公开拟合数组边界有[计算位置例外与检查规则](device-and-memory.md#current-smoothing-and-spline-exceptions)。不要仅凭 GPU 设置，就认定所有方法都在 GPU 上执行或以 GPU 数组保存拟合结果。
+- 核平滑、样条以及核特征的公开拟合数组边界有[设备规则与数组检查方法](device-and-memory.md#current-smoothing-and-spline-exceptions)。不要仅凭 GPU 设置，就认定所有方法都以 GPU 数组保存全部拟合或区间结果。
 - 拟合、预测、交叉验证和推断的后端支持范围可能不同。请查看[已实现方法](implemented-methods.md)与对应模型页。
 
 <a id="measure-your-own-workload"></a>

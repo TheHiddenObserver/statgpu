@@ -297,19 +297,15 @@ kde_pdf(samples, points, *, bandwidth='scott', weights=None, kernel='gaussian', 
 和查询；KDE 换回原始单位时还需要密度的雅可比修正。具体变换、反例、不同带宽
 路径的边界以及验证限制见[坐标尺度过小](../models/nonparametric/nonparametric.md#坐标尺度过小)。
 
-KDE 会执行显式加速器请求：`device="cuda"` 要求 CuPy CUDA，并配合
-`backend="auto"` 或 `"cupy"`；`device="torch"` 要求 Torch CUDA，并配合
-`backend="auto"` 或 `"torch"`。加速器不可用或后端冲突时会报错，不会转为 CPU
-运行。`device="cpu"` 允许 NumPy 或 Torch，不允许 CuPy。
+KDE 与 `KernelRegression` 均严格执行显式加速器请求：`device="cuda"` 要求 CuPy CUDA，
+并配合 `backend="auto"` 或 `"cupy"`；`device="torch"` 要求 Torch CUDA，并配合
+`backend="auto"` 或 `"torch"`。即使面对 CPU 输入，加速器不可用或后端冲突都会报错，
+不会转为 CPU 运行。`device="cpu"` 允许 NumPy 或 Torch，不允许 CuPy。
 `backend="torch", device="auto"` 保留原生张量的设备；主机输入默认使用 Torch CPU，
-除非显式全局设备设置要求加速器。`backend="auto"` 按估计器/全局设备策略选择库，
-而不是根据输入类型选择。区间函数提供 `backend`，没有单独的 `device` 参数。
-
-核回归仍存在显式设备请求的例外：CPU 输入即使搭配 `device="torch"` 或
-`"cuda"` 也可能留在 Torch CPU，`backend="numpy"` 也可能覆盖这些请求。
-必须使用 GPU 时，应检查 `samples_` 和预测数组的位置。Torch 的 `.device`/`.is_cuda`
-及 CuPy 的 `.device` 可用于检查，单独的 `backend_` 不足以证明设备位置。
-详见[设备说明](../guides/device-and-memory.md)。
+除非显式全局设备设置要求加速器。`backend="auto"` 按估计器或全局设备策略选择库，
+而不是根据输入类型选择。核对设备位置时应检查 `samples_` 和预测数组的 Torch
+`.device`/`.is_cuda` 或 CuPy `.device`，单独的 `backend_` 不足以证明设备位置。
+区间函数提供 `backend`，没有单独的 `device` 参数。详见[设备说明](../guides/device-and-memory.md)。
 
 
 拟合属性：`samples_` `(n,p)`、归一化 `weights_` `(n,)`、标量 `bandwidth_factor_`、`bandwidth_info_`（选择结果；数值带宽时为 `None`）、`covariance_` 和 `inv_covariance_` `(p,p)`、标量 `norm_const_` 和 `inv_norm_const_`、`kernel_`、`backend_`、`n_samples_`、`n_features_`。`to_numpy_metadata()` 返回含 `bandwidth_factor`、`bandwidth_selection`、`n_samples`、`n_features`、`backend`、`kernel`、`covariance`、`inv_covariance`、`weights` 的字典，数组为主机 NumPy 数组。
@@ -440,8 +436,7 @@ Torch 支持显式拟合权重 `weights`，也支持用长度为 `p` 的一维�
 不会删减样本或重复次数。该选项不限制 NumPy bootstrap 或正态区间。
 
 选择器重拟合、加权重采样、RNG 状态消耗及内存细节见[原生 KDE bootstrap](../guides/native-kde-bootstrap.md)。
-Torch 核回归仍不支持 `bandwidth_per_feature`；需要这些绝对宽度时应使用 CPU 数组
-与 `backend="numpy"`，而不是用统计含义不同的标量因子替换。
+Torch 核回归同样支持配合 `kernel_metric="diagonal"` 使用标量或向量形式的 `bandwidth_per_feature`。
 
 ## 底层带宽选择接口
 

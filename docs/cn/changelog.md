@@ -5,6 +5,18 @@
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
 
+## 未发布 — 设备路由、Torch 形状检查与推断正确性修复
+
+### 修复
+
+- **显式设备严格路由（#231）**：`KernelRegression`、`SplineTransformer`、`_auto_backend_from_device` 以及经由 `BaseEstimator._get_backend` 的全局 `set_device("cuda")` 现在对不可用的显式加速器及冲突的 `backend`/`device` 组合直接报错，不再对 CPU 输入或 Torch CPU 输入静默退回 CPU；同时保留 `device="auto"` 下的原生张量设备亲和性以及 `SplineTransformer.transform` 的已拟合设备一致性。
+- **Torch 形状检查（#223）**：将 `KernelRegression` 的 `bandwidth_per_feature`、`SplineTransformer._prepare_X` 与 `GAM.predict` 中残留的 NumPy 专属 `.size` 检查替换为跨后端的 `shape[0]` 检查，修复 Torch 下标量/向量绝对带宽及单条多元一维查询向量报 `TypeError` 的问题。
+- **分布 PDF/PMF 的 `NaN` 观测保留（#186）**：修复 10 个受影响原生分布密度/质量方法（`uniform`、`expon`、`chi2`、`gamma`、`beta`、`f`、`weibull_min`、`lognorm`、`poisson`、`binom`），在 NumPy、CuPy 与 Torch 上均将 `NaN` 观测保留为 `NaN`，不再转为 `0.0`。
+- **Torch 小形状不完全 beta 与分位数（#201）**：用 float64 对称变换 + 改进 Lentz 连分式替换 `TorchSpecialFunctions._betainc_integral` 的奇异端点梯形积分，并在 `betaincinv` 中采用逐元素区间保护的 Newton-二分修正，修复 `use_lut=True/False` 两种模式下 `beta(0.5, 0.5)`、`t(df=1)`、`f(dfn=1, dfd=10)` 及一般 `a < 1` / `b < 1` 概率与分位数的精度错误。
+- **多维输入 bootstrap 均值提示（#200）**：`bootstrap_statistic(..., statistic_hint="mean")` 现支持单个 `(n,)`、`(n, 1)` 与 `(n, p)` 输入在全部非批次轴上计算总体均值（保持按整行重采样），覆盖 IID、分层、分块及等大小/不等大小整群路径。
+- **每批次强制向量化检查（#209）**：`bootstrap_statistic` 与 `permutation_test` 的 `force_vectorized=True` 现对所有批次（包括最后只有一行的批次）严格生效，不兼容批次一律抛出 `ValueError`，不再静默退回逐次调用。
+- **缺失重采样标签拒绝（#214）**：`bootstrap_statistic`、`permutation_test` 及估计器包装方法在重采样前统一拒绝缺失的 `strata`、`clusters` 与 `groups` 标签（含 `NaN`、`None` 与掩码值）并校验完整行覆盖，防止遗漏行与未初始化批次内存。
+
 ## 未发布 — 内部结构整理
 
 ### 改进

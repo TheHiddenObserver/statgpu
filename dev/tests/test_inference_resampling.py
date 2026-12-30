@@ -705,49 +705,52 @@ class TestGPUBackends:
         import cupy as cp
 
         set_device("cuda")
-        rng = np.random.default_rng(789)
-        X = rng.normal(size=(200, 2))
-        y = 1.2 * X[:, 0] - 0.7 * X[:, 1] + rng.normal(scale=0.5, size=200)
+        try:
+            rng = np.random.default_rng(789)
+            X = rng.normal(size=(200, 2))
+            y = 1.2 * X[:, 0] - 0.7 * X[:, 1] + rng.normal(scale=0.5, size=200)
 
-        model = LinearRegression(device="cuda", compute_inference=False)
-        model.fit(X, y)
+            model = LinearRegression(device="cuda", compute_inference=False)
+            model.fit(X, y)
 
-        boot_auto = model.bootstrap_statistic(
-            lambda X_s, y_s: cp.mean(y_s),
-            X,
-            y,
-            n_resamples=50,
-            strategy="iid",
-            random_state=789,
-            statistic_name="mean",
-            backend="auto",
-        )
-        assert isinstance(boot_auto.samples, cp.ndarray)
-        assert boot_auto.metadata["backend"] == "cupy"
+            boot_auto = model.bootstrap_statistic(
+                lambda X_s, y_s: cp.mean(y_s),
+                X,
+                y,
+                n_resamples=50,
+                strategy="iid",
+                random_state=789,
+                statistic_name="mean",
+                backend="auto",
+            )
+            assert isinstance(boot_auto.samples, cp.ndarray)
+            assert boot_auto.metadata["backend"] == "cupy"
 
-        perm_auto = model.permutation_test(
-            lambda X_in, y_in: cp.corrcoef(X_in[:, 0], y_in)[0, 1],
-            X,
-            y,
-            n_resamples=80,
-            strategy="iid",
-            alternative="two-sided",
-            random_state=789,
-            statistic_name="corr",
-            backend="auto",
-        )
-        assert isinstance(perm_auto.samples, cp.ndarray)
-        assert perm_auto.metadata["backend"] == "cupy"
+            perm_auto = model.permutation_test(
+                lambda X_in, y_in: cp.corrcoef(X_in[:, 0], y_in)[0, 1],
+                X,
+                y,
+                n_resamples=80,
+                strategy="iid",
+                alternative="two-sided",
+                random_state=789,
+                statistic_name="corr",
+                backend="auto",
+            )
+            assert isinstance(perm_auto.samples, cp.ndarray)
+            assert perm_auto.metadata["backend"] == "cupy"
 
-        boot_numpy = model.bootstrap_statistic(
-            lambda X_s, y_s: np.mean(y_s),
-            X,
-            y,
-            n_resamples=30,
-            strategy="iid",
-            random_state=790,
-            statistic_name="mean",
-            backend="numpy",
-        )
-        assert isinstance(boot_numpy.samples, np.ndarray)
-        assert boot_numpy.metadata["backend"] == "numpy"
+            boot_numpy = model.bootstrap_statistic(
+                lambda X_s, y_s: np.mean(y_s),
+                X,
+                y,
+                n_resamples=30,
+                strategy="iid",
+                random_state=790,
+                statistic_name="mean",
+                backend="numpy",
+            )
+            assert isinstance(boot_numpy.samples, np.ndarray)
+            assert boot_numpy.metadata["backend"] == "numpy"
+        finally:
+            set_device("auto")

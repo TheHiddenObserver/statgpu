@@ -172,12 +172,12 @@ in the interior when checking against a reference.
 
 ## Check missing observations before density evaluation
 
-Validate observations separately from distribution parameters. Currently,
-`uniform`, `expon`, `chi2`, `gamma`, `beta`, `f`, `weibull_min`, and `lognorm`
-PDFs, and Poisson/binomial PMFs, can return `0.0` for a NaN observation.
-That zero is not a valid missing-data result and can corrupt a likelihood or
-aggregate density. Reject or deliberately handle missing observations before
-calling these methods; do not replace NaN with an arbitrary numeric value.
+Validate observations separately from distribution parameters. All native PDF
+and PMF methods—including `uniform`, `expon`, `chi2`, `gamma`, `beta`, `f`,
+`weibull_min`, `lognorm`, `poisson`, and `binom`—preserve `NaN` observations
+as `NaN` rather than turning them into `0.0`. Reject or deliberately handle
+missing observations before evaluating a likelihood or aggregate density; do
+not replace `NaN` with an arbitrary numeric value.
 
 ```python
 # Example: validate_density_inputs
@@ -377,19 +377,15 @@ only these moderate probabilities and `df=10`; they do not establish a global
 error bound, a GPU comparison, or a speedup. Repeated fixed-object calls retain
 instance-level caches; proxies construct distribution objects per call.
 
-### Torch small-shape fallback limitation
+### Torch small-shape fallback behavior
 
-When Torch lacks native incomplete-beta functions, its numerical fallback can
-be severely inaccurate even away from extreme tails. For example, with
-`use_lut=False`, `beta.cdf(0.5, a=0.5, b=0.5)` can return `1` rather than `0.5`.
-Inverse-beta refinement uses the same fallback with **either** LUT setting:
-`t.ppf(0.9, df=1)` can return about `100000` rather than `3.077684`.
-Beta quantiles with shapes below one and F quantiles with small numerator
-degrees of freedom are also affected. A finite result is not enough to check
-correctness, and simply enabling LUTs does not fix these inverse calls.
-
-Use explicit NumPy/SciPy computation for these regimes until you have checked
-the exact Torch method and parameters against a reliable reference:
+When Torch lacks native incomplete-beta functions, its scalar fallback uses a
+regularized continued fraction in float64 with per-element bracketed
+Newton-bisection refinement for quantiles. This handles small positive shapes
+(including `a < 1`, `beta(0.5, 0.5)`, `t(df=1)`, and `f(dfn=1, dfd=10)`)
+accurately across both `use_lut=True` and `use_lut=False` modes without
+singular endpoint quadrature. As with any numerical distribution path, verify
+extreme tails against a reference when needed:
 
 ```python
 # Example: small_shape_quantiles
@@ -405,11 +401,9 @@ print("df=1 quantiles:", np.round(quantiles, 6))
 ```
 
 Expected quantiles are `[-3.077684, 0.0, 3.077684]`; Student t with `df=1`
-is the standard Cauchy distribution. Selecting `backend="auto"` is not a CPU
-workaround because it can select Torch. The specialized `t.two_sided_pvalue`
-and `t.two_sided_critical_value` methods at exactly `df=1` or `df=2` use
-separate stable formulas; their behavior does not establish correctness of
-the general `cdf`, `sf`, `ppf`, or `isf` paths.
+is the standard Cauchy distribution. The specialized `t.two_sided_pvalue`
+and `t.two_sided_critical_value` methods at exactly `df=1` or `df=2` retain
+their dedicated analytic formulas.
 
 ## Explicit SciPy fallback for additional families
 

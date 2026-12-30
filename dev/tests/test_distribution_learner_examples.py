@@ -374,18 +374,6 @@ def test_special_function_help_has_no_unqualified_speed_or_accuracy_promises():
     assert "regardless of" in distributions.TorchSpecialFunctions._betainc_batch.__doc__
 
 
-# Numerical regressions for the disclosed singular incomplete-beta fallback.
-# These assert correct central probabilities/quantiles, not the current wrong
-# outputs. Native Torch special functions bypass the affected implementation.
-class _TorchSmallShapeMismatch(Exception):
-    """The singular incomplete-beta fallback disagrees with SciPy."""
-
-
-_TORCH_SMALL_SHAPE_BUG = pytest.mark.xfail(
-    strict=True,
-    raises=_TorchSmallShapeMismatch,
-    reason="Torch incomplete-beta endpoint quadrature corrupts small-shape probabilities and quantiles",
-)
 _SMALL_SHAPE_FAMILIES = (
     ("beta", {"a": 0.5, "b": 0.5}),
     ("t", {"df": 1}),
@@ -393,76 +381,60 @@ _SMALL_SHAPE_FAMILIES = (
 )
 
 
-# These fingerprints identify the endpoint-quadrature/clipped-Newton failure
-# on the fixed three-point fixtures below. They are an xfail gate, never the
-# desired result: a correct reference result returns first and becomes XPASS.
-_SMALL_SHAPE_BAD_QUANTILES = {
-    ("beta", False): [1e-10, 0.3844459093332461, 0.9161292824887509],
-    ("beta", True): [1e-10, 1e-10, 0.9269879811408208],
-    ("t", False): [-99999.999995, 0.0003556923139616064, 99999.999995],
-    ("t", True): [-99999.999995, 0.000010000000414201846, 99999.999995],
-    ("f", False): [1.0000000001e-9, 0.20527631797555754, 1.9446628902603664],
-    ("f", True): [1.0000000001e-9, 1.0000000001e-9, 1.3816107506318904],
-}
-
-
-def _assert_small_shape_reference_or_known_failure(actual, expected, signature):
-    actual = np.asarray(actual)
-    assert actual.shape == expected.shape
-    assert np.isfinite(actual).all(), "Nonfinite output is not the clipped small-shape failure"
-    if np.allclose(actual, expected, atol=1e-6, rtol=1e-6):
-        return
-    np.testing.assert_allclose(
-        actual, signature, atol=1e-12, rtol=1e-8,
-        err_msg="A different finite corruption must not be classified as issue #201",
-    )
-    raise _TorchSmallShapeMismatch('Known endpoint-quadrature/clipped-Newton output')
-
-
 @pytest.mark.parametrize("name, parameters", _SMALL_SHAPE_FAMILIES)
-@_TORCH_SMALL_SHAPE_BUG
 def test_torch_small_shape_cdf_without_lut_matches_reference(name, parameters):
     torch = pytest.importorskip("torch")
     if hasattr(torch.special, "betainc"):
-        pytest.skip("Native Torch betainc bypasses the affected quadrature fallback")
+        pytest.skip("Native Torch betainc bypasses the scalar continued-fraction fallback")
     fixed = inference.get_distribution(name, backend="torch", device="cpu", use_lut=False)
     x = np.array([0.25, 0.5, 0.75])
     actual = fixed.cdf(x, **parameters).detach().cpu().numpy()
     expected = getattr(stats, name).cdf(x, **parameters)
-    # Singular endpoint integration clips the incomplete beta to one; t then
-    # maps that value to 0.5. Arbitrary NaN/constant outputs are different defects.
-    signature = np.full(3, 0.5 if name == "t" else 1.0)
-    _assert_small_shape_reference_or_known_failure(actual, expected, signature)
+    np.testing.assert_allclose(actual, expected, atol=1e-10, rtol=1e-10)
+    if name == "beta":
+        analytic = (2.0 / np.pi) * np.arcsin(np.sqrt(x))
+        np.testing.assert_allclose(actual, analytic, atol=1e-12, rtol=1e-12)
 
 
 @pytest.mark.parametrize("use_lut", (True, False))
 @pytest.mark.parametrize("name, parameters", _SMALL_SHAPE_FAMILIES)
-@_TORCH_SMALL_SHAPE_BUG
 def test_torch_small_shape_central_quantiles_match_reference(name, parameters, use_lut):
     torch = pytest.importorskip("torch")
     if hasattr(torch.special, "betaincinv"):
-        pytest.skip("Native Torch betaincinv bypasses the affected inverse fallback")
+        pytest.skip("Native Torch betaincinv bypasses the scalar inverse fallback")
     fixed = inference.get_distribution(name, backend="torch", device="cpu", use_lut=use_lut)
     q = np.array([0.1, 0.5, 0.9])
     actual = fixed.ppf(q, **parameters).detach().cpu().numpy()
     expected = getattr(stats, name).ppf(q, **parameters)
-    _assert_small_shape_reference_or_known_failure(
-        actual, expected, _SMALL_SHAPE_BAD_QUANTILES[name, use_lut],
-    )
+    np.testing.assert_allclose(actual, expected, atol=1e-10, rtol=1e-10)
+    if name == "t":
+        cauchy_analytic = np.tan(np.pi * (q - 0.5))
+        np.testing.assert_allclose(actual, cauchy_analytic, atol=1e-10, rtol=1e-10)
 
 
-@pytest.mark.parametrize("name, parameters", _SMALL_SHAPE_FAMILIES)
 @pytest.mark.parametrize("use_lut", (True, False))
-def test_small_shape_guard_accepts_repair_and_rejects_unrelated_corruption(name, parameters, use_lut):
-    expected = getattr(stats, name).ppf([0.1, 0.5, 0.9], **parameters)
-    signature = _SMALL_SHAPE_BAD_QUANTILES[name, use_lut]
-    _assert_small_shape_reference_or_known_failure(expected, expected, signature)
-    for corrupted in (np.full(3, np.nan), np.full(3, 0.42), expected[:2]):
-        with pytest.raises(AssertionError) as caught:
-            _assert_small_shape_reference_or_known_failure(corrupted, expected, signature)
-        assert not isinstance(caught.value, _TorchSmallShapeMismatch)
-    with pytest.raises(_TorchSmallShapeMismatch):
-        _assert_small_shape_reference_or_known_failure(signature, expected, signature)
+def test_torch_small_shape_sf_isf_and_asymmetric_beta_match_reference(use_lut):
+    pytest.importorskip("torch")
+    cases = [
+        ("beta", {"a": 0.3, "b": 4.0}, np.array([0.02, 0.1, 0.5]), np.array([0.1, 0.5, 0.9])),
+        ("beta", {"a": 4.0, "b": 0.3}, np.array([0.5, 0.9, 0.98]), np.array([0.1, 0.5, 0.9])),
+        ("f", {"dfn": 0.5, "dfd": 10.0}, np.array([0.1, 0.5, 2.0]), np.array([0.1, 0.5, 0.9])),
+    ]
+    for name, params, x, q in cases:
+        fixed = inference.get_distribution(name, backend="torch", device="cpu", use_lut=use_lut)
+        ref = getattr(stats, name)
+        np.testing.assert_allclose(
+            fixed.cdf(x, **params).detach().cpu().numpy(), ref.cdf(x, **params), atol=1e-6, rtol=1e-6,
+        )
+        np.testing.assert_allclose(
+            fixed.sf(x, **params).detach().cpu().numpy(), ref.sf(x, **params), atol=1e-6, rtol=1e-6,
+        )
+        np.testing.assert_allclose(
+            fixed.ppf(q, **params).detach().cpu().numpy(), ref.ppf(q, **params), atol=1e-9, rtol=1e-9,
+        )
+        np.testing.assert_allclose(
+            fixed.isf(q, **params).detach().cpu().numpy(), ref.isf(q, **params), atol=1e-9, rtol=1e-9,
+        )
 
 
 @pytest.mark.parametrize("df", (1, 2))

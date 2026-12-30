@@ -63,7 +63,7 @@ model.bootstrap_statistic(
 | `*arrays` | 一个或多个非空数组，第一轴长度一致。单数组传入 `data`，不要包装成 `(data,)`。省略时尝试使用缓存 `_X_design` 和 `_y`，没有缓存则报错。设计缓存可能含截距、公式列或乘以权重平方根的行，而响应缓存未必采用同样的权重转换。定义加权统计量时请显式传入数组与权重，不能把缓存当作保证有效的原始训练数据对。 |
 | `n_resamples=200` | 正整数，重采样次数。增加次数减少蒙特卡洛波动，不消除模型偏差。 |
 | `strategy="iid"` | `iid`：有放回抽行；`stratified`：各层内重采样；`cluster`：按原始群组数有放回地抽取完整群组；`block`：抽取连续块。所有数组使用相同的行索引。 |
-| `strata=None`、`clusters=None` | 每行一个非缺失标签；分别为分层或整群策略所必需。缺失群组标签会抛出 `ValueError`。分层标签仍须在调用前检查；NaN 分层标签可能造成不完整重采样，而不是明确报错。 |
+| `strata=None`、`clusters=None` | 每行一个非缺失标签；分别为分层或整群策略所必需。缺失分层或群组标签（包括 `NaN`、`None` 或掩码值）在重采样前都会抛出 `ValueError`。 |
 | `block_size=None` | 分块策略必需的正整数；大于 n 时按 n 处理。应保留有意义的观测顺序。 |
 | `confidence_level=0.95` | `(0, 1)` 内的百分位区间置信水平。 |
 | `random_state=None` | 整数种子，或不固定种子。可复现性针对同一后端和过程，不保证不同数组库产生相同样本。 |
@@ -122,9 +122,9 @@ print(boot.observed, len(boot.samples))
 
 **独立函数额外参数。** 独立的 `bootstrap_statistic` 与 `permutation_test` 函数还接受 `force_vectorized=False` 和 `statistic_hint=None`，估计器包装方法不接受这两项。
 
-**向量化与回退。** IID、分层重采样、分块 bootstrap、等大小整群 bootstrap 和组内置换均有批量计算方式；这些方式下，`force_vectorized=True` 会拒绝不兼容的首次批量试调用，但后续批次不兼容时仍可能退回逐次调用，不能保证所有重采样都采用向量化执行。向量化回调应能处理任意批次大小，包括最后只有一行的批次，并为每行返回一个结果。不等大小整群 bootstrap 默认逐次调用回调，设置 `force_vectorized=True` 会抛出 `ValueError`；唯一例外是为恰好一个一维数组设置 `statistic_hint="mean"`。内置均值计算支持变长样本，不调用批量回调。
+**向量化与回退。** IID、分层重采样、分块 bootstrap、等大小整群 bootstrap 和组内置换均有批量计算方式；这些方式下，`force_vectorized=True` 在每一个批次（包括最后只有一行的批次）上都会强制生效，任意不兼容批次都会抛出 `ValueError`，不会回退到逐次调用。向量化回调应能处理任意批次大小，包括最后只有一行的批次，并为每行返回一个结果。不等大小整群 bootstrap 默认逐次调用回调，设置 `force_vectorized=True` 会抛出 `ValueError`；唯一例外是为单个输入数组设置 `statistic_hint="mean"`。内置均值计算支持变长样本，不调用批量回调。
 
-**统计量提示与输入形状。** `statistic_hint="mean"` 只适用于恰好一个一维数组的 bootstrap 均值。矩阵（包括 `(n, 1)`）或多个数组使用该提示会抛出 `ValueError`；这类输入请省略提示，并提供返回标量的统计量。置换相关系数可用 `"pearson_corr"`，此时 X 须为 `(n,)` 或 `(n, 1)`。提示会选择内置的重采样计算，不会检查原始统计量回调是否与之等价。
+**统计量提示与输入形状。** `statistic_hint="mean"` 适用于单个输入数组（形状 `(n,)`、`(n, 1)` 或 `(n, p)`）在全部非批次轴上的总体 bootstrap 均值（保持按整行重采样）。多个数组使用该提示会抛出 `ValueError`；自定义统计量或多数组输入请省略提示，并提供返回标量的统计量。置换相关系数可用 `"pearson_corr"`，此时 X 须为 `(n,)` 或 `(n, 1)`。提示会选择内置的重采样计算，不会检查原始统计量回调是否与之等价。
 
 **后端与输入。** 独立函数的 `backend="auto"` 根据数组推断，且数据必须显式提供。
 

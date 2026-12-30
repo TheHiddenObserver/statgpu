@@ -1,7 +1,7 @@
 # PyTorch Backend Guide
 
 > Language: English  
-> Last updated: 2026-10-07  
+> Last updated: 2026-12-30  
 > Switch: [Chinese](../../cn/guides/pytorch-backend.md)
 
 ## Overview
@@ -17,8 +17,8 @@ StatGPU supports three execution backends:
 
 `device="torch"` is the explicit PyTorch request. `device="cuda"` selects CuPy;
 it is not an alias for Torch. Estimators using the shared device rules, including
-`LinearRegression` below, raise when the requested accelerator is unavailable.
-The [current kernel/spline routing exceptions](device-and-memory.md#current-smoothing-and-spline-exceptions) can instead return CPU results; inspect actual returned arrays for those estimators.
+`LinearRegression`, kernel smoothers, and `SplineTransformer`, raise when the
+requested accelerator is unavailable. See [kernel/spline placement rules and array checks](device-and-memory.md#current-smoothing-and-spline-exceptions) for `backend="torch", device="auto"` native-input behavior and host reporting boundaries.
 
 Model, solver, cross-validation, and inference coverage can differ. Use the
 [Implemented Methods](implemented-methods.md) inventory and the relevant model page
@@ -219,7 +219,7 @@ system CUDA toolkit version does not by itself determine which Torch wheel is us
 
 This is expected when Torch CUDA or a required Torch operation is unavailable. Use
 `device="cpu"` or `device="auto"` only when that behavior matches the intended contract.
-The [current kernel/spline routing exceptions](device-and-memory.md#current-smoothing-and-spline-exceptions) can instead return CPU tensors, so a successful call alone is not proof of CUDA execution.
+See [kernel/spline placement rules and array checks](device-and-memory.md#current-smoothing-and-spline-exceptions) when verifying tensor `.device`/`.is_cuda` placement or host reporting boundaries.
 
 ### Out of memory
 

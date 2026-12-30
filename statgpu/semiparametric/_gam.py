@@ -364,9 +364,9 @@ class GAM(BaseEstimator):
         y_pred : numpy.ndarray, shape (n_samples,)
             Host float64 predictions, including after GPU fitting. Training
             knots, boundaries, and basis centering are reused; extrapolation
-            outside a training feature range is not reliable. For multi-feature
-            Torch models, pass an explicit (n_samples,n_features) query matrix,
-            even for one row; the vector shape check currently raises TypeError.
+            outside a training feature range is not reliable. Single
+            multivariate query vectors of length ``n_features_`` are
+            normalized to one row across NumPy, CuPy, and Torch.
         """
         self._check_is_fitted()
 
@@ -376,7 +376,7 @@ class GAM(BaseEstimator):
         if X.ndim == 1:
             if self.n_features_ == 1:
                 X = X.reshape(-1, 1)
-            elif int(X.size) == self.n_features_:
+            elif int(X.shape[0]) == self.n_features_:
                 X = X.reshape(1, -1)
             else:
                 raise ValueError("X shape is incompatible with fitted feature count")
