@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._reference_distribution import two_sided_reference_inference
+from ._reference_distribution import (
+    two_sided_reference_inference as two_sided_reference_inference,
+)
 
 
 _LOW_DF = frozenset({1.0, 2.0})
