@@ -2199,14 +2199,27 @@ def test_oracle_pearson_correction_preserves_inverse_link_and_inverse_gaussian(
         np.testing.assert_allclose(model._bse[:1], se, rtol=1e-7, atol=0)
 
 
-@pytest.mark.parametrize("loss,settings", [("gamma", {}), ("tweedie", {"power": 1.5})])
+@pytest.mark.parametrize(
+    "loss,settings",
+    [("gamma", {}), ("inverse_gaussian", {}), ("tweedie", {"power": 1.5})],
+)
 @pytest.mark.parametrize("case", ["exact", "partial", "zero_weight", "large_residual", "large_weight"])
 def test_oracle_pearson_dispersion_uses_stable_standardized_residuals(loss, settings, case):
     from statgpu.glm_core import get_glm_loss
     from statgpu.linear_model.penalized._inference_mixin import _oracle_pearson_dispersion
     family = get_glm_loss(loss, **settings)
-    power = 2. if loss == "gamma" else settings["power"]
-    eta = 20. if case in ("large_residual", "large_weight") else 0.
+    if loss == "gamma":
+        power = 2.
+    elif loss == "inverse_gaussian":
+        power = 3.
+    else:
+        power = settings["power"]
+    if loss == "inverse_gaussian" and case in ("large_residual", "large_weight"):
+        eta = 10.
+    elif case in ("large_residual", "large_weight"):
+        eta = 20.
+    else:
+        eta = 0.
     mu = np.exp(eta)
     y = np.full(3, mu)
     weights = np.ones(3)
@@ -2594,7 +2607,7 @@ def test_oracle_tweedie_clipping_failed_refit_clears_prior_result_and_recovers(
 _ORACLE_CLIPPING_DOMAINS = [
     ("gamma", {"link": "log"}, "nonrobust", -30., 30.),
     ("gamma", {"link": "inverse_power"}, "hc0", 1e-4, 1e3),
-    ("inverse_gaussian", {}, "nonrobust", np.log(.05), np.log(1e3)),
+    ("inverse_gaussian", {}, "nonrobust", np.log(1e-10), np.log(1e6)),
     ("poisson", {}, "hc1", np.log(1e-10), np.log(1e6)),
     ("negative_binomial", {"alpha": .25}, "nonrobust", np.log(1e-10), 30.),
     ("negative_binomial", {"alpha": .25}, "hc0", -30., 30.),
@@ -2701,7 +2714,7 @@ def test_oracle_other_families_reject_clipped_or_nonstationary_public_refits(
     if loss == "gamma":
         y = np.tile([.5, 1., 1.5], 4) * np.exp(-30.)
     elif loss == "inverse_gaussian":
-        y = np.tile([800., 1000., 1200.], 4)
+        y = np.tile([8e5, 1e6, 1.2e6], 4)
     else:
         y = np.tile([0., 0., 1.], 4)
         weights = np.tile([1., 1., 2e-12 if loss == "poisson" else 2e-8], 4)

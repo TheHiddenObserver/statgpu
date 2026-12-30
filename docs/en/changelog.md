@@ -1,23 +1,54 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-11-20<br>
+> Last updated: 2026-12-30<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 
 This page records user-visible changes for current and recent statgpu releases.
 
-### Improved (2026-11-20, unreleased)
+## Unreleased — Internal simplification
+
+### Improved
 
 - **Penalized GLM finite-validation cleanup**: Consolidated cleanup after a rejected fit in the validation reset contract. Cleanup still uses the failing validation’s backend and device rather than a previous fit’s state, and a rejected refit still clears stale fitted results where required. Fit ordering, public signatures, and numerical methods are unchanged.
-
-### Improved (2026-10-31, unreleased)
-
 - **LassoCV internal ownership**: Made CPU conversion and concrete GPU-device alignment part of the class-owned input preparation method, and made the shared selector device/uniform-weight/weighted delegation explicit. Numerical kernels, knockoff consumers, AUTO final-refit behavior and historical compatibility entries remain unchanged. This refactor changes no public parameters or statistical behavior and makes no new performance or physical-GPU validation claim.
 
-### Fixed (2026-10-30, unreleased)
+### Fixed
 
 - **CoxPHCV split-lifecycle reload**: Reloading the private `_cox_cv_split_lifecycle_contract` module previously recaptured its installed constructor and CV wrappers as their own originals, causing `RecursionError` on construction or CV execution. The installation now remains stable for the same estimator class, preserving one-shot split reuse, clone/pickle behavior, and later user-added wrappers. Ordinary imports, numerical fitting, and public signatures are unchanged. Regression coverage: `dev/tests/test_pr261_cox_cv_reload.py`.
+
+## Unreleased — GLM report labels
+
+### Fixed
+
+- Ordinary GLM coefficient inference now retains formula design-term names in parameter order, including the intercept when present. Previously, inference results omitted those names and summaries showed generic labels.
+- `summary()` now reports the solver used for fitting, including `irls` selected by ordinary `solver="auto"` and `newton` for ordered GLMs. Fit metadata is recorded even when coefficient inference is disabled, and refitting with inference disabled clears stale inference attributes. Coefficients, covariance calculations, solver selection, and backend dispatch are unchanged.
+- Regression tests in `dev/tests/test_glm_summary_formula.py` cover formula intercepts, categorical terms, interactions, transforms, missing-row weight alignment, array and non-inference refits, all ordinary GLM families, ordered GLM solver reporting, and summaries with or without inference (including GPU formula/summary paths).
+
+## Unreleased — Smooth-objective FISTA convergence and GLM inference accuracy
+
+### Fixed
+
+- Fixed premature objective-stability early stopping for smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`), requiring proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch while keeping the stability fallback for non-smooth penalties and non-smooth losses, and updated `docs/en/guides/solver-algorithms.md`.
+- Explicit `solver="fista"` GLM fits continue executing pure FISTA without switching optimizers and now match unpenalized IRLS and `statsmodels` parameters, standard errors, confidence intervals, and p-values across GLM families, links, and analytic weights.
+
+## Unreleased — Inverse-Gaussian mean bounds, dispersion, and CV alignment
+
+### Fixed
+
+- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with a `1e-6` lower floor in `float32`) across IRLS, fused kernels, and penalized CV scoring, and hardened `_clip_grad_on_device` norm computation against `float32` squaring overflow across NumPy, CuPy, and Torch so IRLS no longer stalls on valid small or large inverse-Gaussian means and `float32` gradients do not overflow.
+- Removed the `1e-10` variance floor on inverse-Gaussian Pearson dispersion (`_default_dispersion`, `glm_pearson_dispersion`, and SCAD/MCP oracle inference) so `nonrobust` standard errors remain accurate for valid small means below `4.64e-4`, and updated `docs/en/guides/penalized-glm-inference.md`.
+
+## Unreleased — Bilingual website portal and Dashboard v1.2 integration
+
+### Added
+
+- Added the bilingual VitePress documentation portal (`docs/.vitepress/`, `docs/index.md`, `docs/{en,cn}/index.md`), GitHub-compatible heading anchors, compressed local search, assembled-site verification scripts, and side-by-side `/statgpu/` and `/` reproducible build checks.
+- Integrated `StaticJsonBenchmarkProvider` (accepting Schema `1.1.0` and `1.2.0`), hardware-group environment selection (`physical_env_id`), and benchmark-session/source provenance in Timing, Convergence, Cross-validation, and Validation views while preserving local diagnostic preview, Host CPU thread limits, and expandable overview provenance.
+- Removed committed generated dashboard bundles under `docs/assets/benchmarks/` and `frontend/public/data/` in favor of deterministic CI assembly and tracked-artifact guards; public deployment to `https://statgpu.github.io/` remains owned by `statgpu/statgpu.github.io`.
+
+## Unreleased — Local benchmark-data integration
 
 ### Fixed (2026-10-25)
 

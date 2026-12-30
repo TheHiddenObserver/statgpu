@@ -1,21 +1,52 @@
 # Changelog
 
 > 语言：中文<br>
-> 最后更新：2026-11-20<br>
+> 最后更新：2026-12-30<br>
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
 
-### 改进（2026-11-20，未发布）
+## 未发布 — 内部结构整理
+
+### 改进
 
 - **惩罚广义线性模型的有限值校验**：将输入未通过有限值校验时的清理逻辑集中到状态重置模块。清理仍依据本次校验所用的后端和设备，而不是上一次拟合的状态；重拟合被拒绝时，仍按原规则清除旧的拟合结果。拟合流程顺序、公开签名和数值方法不变。
-
-### 改进（2026-10-31，未发布）
-
 - **LassoCV 内部结构**：将 CPU 转换和具体 GPU 设备对齐归入类自身的输入准备方法，并明确组织共享 selector 的设备、常量权重和加权路径。保留数值内核、knockoff 调用入口、AUTO 最终重拟合及历史兼容入口；本次整理不改变公开参数或统计行为，也不新增性能或物理 GPU 验证结论。
 
-### 修复（2026-10-30，未发布）
+### 修复
 
 - **CoxPHCV split-lifecycle 重新加载**：重新加载私有模块 `_cox_cv_split_lifecycle_contract` 时，旧实现会把已安装的构造和 CV 包装函数捕获为自身的原始函数，导致构造或 CV 执行出现 `RecursionError`。现在对同一 estimator 类保持安装结果稳定，保留一次性 split 迭代器复用、clone/pickle 以及调用方后加的包装层。普通导入、数值拟合和公开签名不变。回归测试：`dev/tests/test_pr261_cox_cv_reload.py`。
+
+## 未发布 — GLM 报告标签
+
+### 修复
+
+- 普通 GLM 的系数推断现在按参数顺序保留公式设计矩阵的项名，并在存在截距时将其放在首位。此前推断结果遗漏了这些名称，摘要只能显示通用标签。
+- `summary()` 现在显示拟合实际使用的求解器，包括普通 `solver="auto"` 选择的 `irls` 以及有序 GLM 使用的 `newton`。即使未启用系数推断，也会记录拟合元数据；在关闭推断后重新拟合时，会清空旧的推断属性。系数、协方差计算、求解器选择和后端分派均保持不变。
+- `dev/tests/test_glm_summary_formula.py` 覆盖公式截距、分类项、交互与变换、缺失行的权重对齐、数组与关闭推断时的重新拟合、全部普通 GLM 模型族、有序 GLM 求解器报告，以及启用和关闭推断时的摘要（含 GPU 公式与摘要路径）。
+
+## 未发布 — 光滑目标 FISTA 收敛与 GLM 推断精度修复
+
+### 修复
+
+- 修复 `fista_solver`（`statgpu/solvers/_fista.py`）在光滑目标函数上因目标值变化容差过早停止的问题：在 NumPy、CuPy 与 Torch 后端统一要求迭代系数变化与近端梯度平稳性（`L * ||coef - y_k||_2 < tol`）同时满足收敛条件，同时为非光滑惩罚与非光滑损失（如分位数回归）保留目标稳定性回退，并同步更新 `docs/cn/guides/solver-algorithms.md`。
+- 显式指定 `solver="fista"` 时后端始终执行真正的 FISTA 求解（不切换到其他优化器），并在各 GLM 分布族、连接函数及加权拟合上达到与无惩罚 IRLS 及 `statsmodels` 一致的参数估计、标准误、置信区间与 p 值精度。
+
+## 未发布 — 逆高斯均值裁剪、离散度与交叉验证对齐
+
+### 修复
+
+- 将 `InverseGaussianLoss` 的均值裁剪区间统一对齐为 `float64` 下的 `[1e-10, 1e6]`（`float32` 下保留 `1e-6` 下限），同步更新融合内核与惩罚交叉验证的逆高斯目标/残差函数，并加固 NumPy、CuPy 与 Torch 后端 `_clip_grad_on_device` 的 `float32` 梯度范数防溢出计算，修复 IRLS 在有效小均值与大均值区间停滞及 `float32` 梯度溢出问题。
+- 移除逆高斯 Pearson 离散度计算（`_default_dispersion`、`glm_pearson_dispersion` 及 SCAD/MCP oracle 推断）中针对 $V(\mu)=\mu^3$ 的 `1e-10` 人为下限，避免有效小均值（$\mu < 4.64\times 10^{-4}$）下的 `nonrobust` 标准误被静默低估，并同步更新 `docs/cn/guides/penalized-glm-inference.md`。
+
+## 未发布 — 双语文档网站入口与 Dashboard v1.2 集成
+
+### 新增
+
+- 接入 VitePress 双语文档网站（`docs/.vitepress/`、`docs/index.md`、`docs/{en,cn}/index.md`）、GitHub 兼容标题锚点、压缩本地搜索、组装产物校验脚本以及 `/statgpu/` 与 `/` 双 base 可复现构建检查。
+- 集成 `StaticJsonBenchmarkProvider`（同时支持 Schema `1.1.0` 与 `1.2.0`）、硬件分组环境选择（`physical_env_id`）以及耗时图、收敛、交叉验证和验证面板的基准会话/数据来源列，并完整保留本地诊断预览、主机 CPU 线程限制筛选与概览表来源溯源。
+- 移除 `docs/assets/benchmarks/` 与 `frontend/public/data/` 下的已提交生成产物，改由 CI 确定性组装与已跟踪产物门禁保障；`https://statgpu.github.io/` 的线上发布仍由 `statgpu/statgpu.github.io` 仓库统一负责。
+
+## 未发布 — 本地基准数据整合
 
 ### 修复 (2026-10-25)
 
