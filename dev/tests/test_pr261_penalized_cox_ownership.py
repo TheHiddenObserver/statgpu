@@ -83,8 +83,10 @@ def test_penalized_cox_fit_refit_pickle_and_cv_consumer(dtype):
 
 
 def test_canonical_owners_do_not_require_compatibility_module():
+    from pathlib import Path
     import subprocess
     import sys
+    repo_root = Path(__file__).resolve().parents[2]
     code = """
 import sys
 from statgpu.linear_model import PenalizedCoxPHModel, PenalizedGLM_CV
@@ -98,7 +100,7 @@ else:
     raise AssertionError('strict validation was not owned by canonical helper')
 assert 'estimation-only' in PenalizedCoxPHModel.__doc__
 """
-    subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
+    subprocess.run([sys.executable, "-c", code], cwd=repo_root, check=True, timeout=30)
 
 
 def test_compatibility_reload_has_no_owner_mutations():
@@ -115,7 +117,7 @@ def test_compatibility_reload_has_no_owner_mutations():
 def test_class_source_owns_the_current_runtime_docstring():
     import ast
     from pathlib import Path
-    source = Path(inspect.getsourcefile(PenalizedCoxPHModel)).read_text()
+    source = Path(inspect.getsourcefile(PenalizedCoxPHModel)).read_text(encoding="utf-8")
     definition = next(node for node in ast.parse(source).body
                       if isinstance(node, ast.ClassDef) and node.name == "PenalizedCoxPHModel")
     assert ast.get_docstring(definition, clean=False) == PenalizedCoxPHModel.__doc__

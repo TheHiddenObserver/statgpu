@@ -8,7 +8,7 @@ All notable changes to statgpu are documented here, organized by release and dat
 - Moved Gaussian inference device defaults, Quantile IRLS validation, low-degree Student-t routing, and Adaptive Group Lasso curvature handling into their owning definitions without changing numerical kernels or public call signatures.
 - Defined LinearRegression and Ridge refit-boundary composition alongside their classes, preserving finite-validation, device-provenance, cleanup, and failure-state ordering instead of installing these layers through package imports.
 - Moved Penalized Cox grid validation/introspection and CoxPHCV parameter, clone, and pickle lifecycle methods into their owning definitions; retained historical imports and CV dispatch wrappers, and made split-lifecycle reloads idempotent.
-- Made LassoCV input preparation class-owned and replaced selector installation order with explicit device/weight delegation, preserving numerical kernels and shared consumers.
+- Made LassoCV input preparation class-owned, replaced selector installation order with explicit device/weight delegation while preserving canonical selector metadata/pickling, and made `_lassocv_device_affinity_contract` reloads idempotent without recapturing the AUTO fit-device resolver.
 - Preserved compatibility imports, callable serialization paths, and applicable unchecked-method links; added a developer entrypoint index without removing public APIs or moving benchmark tools.
 - Refreshed the current statistical runner's distribution-source dependency pin without changing historical benchmark evidence or acceptance claims.
 - Pinned Python 3.9 GitHub Actions checks in `.github/workflows/nodewise-alpha-inference.yml` to `ubuntu-24.04`.

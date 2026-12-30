@@ -44,8 +44,9 @@ links are not new public APIs or permission to bypass validation in callers.
   its fail-closed transaction and current-attempt device tracking at class
   definition, **outside** the existing finite-input guard. The numerical fit
   body and required wrapper order remain unchanged. The historical transaction
-  installer and Linear-only hook in `_latest_review_fix_contract` are no-ops;
-  compatibility cleanup/device helpers remain dynamically resolved.
+  installer, the Linear-only hook, and `_install_public_validation_cleanup_contract`
+  in `_latest_review_fix_contract` are no-ops; compatibility cleanup/device
+  helpers remain dynamically resolved.
 - [`Ridge`](../../statgpu/linear_model/wrappers/_ridge.py) composes its optimized
   failed-refit boundary at class definition, retaining the finite guard and
   later public migration layers. Its old installer remains a no-op.
@@ -54,15 +55,25 @@ links are not new public APIs or permission to bypass validation in callers.
   retains callable aliases and the still-required constructor/fit wrappers.
   Penalty ordering and staged-screening safety remain separate layers; their
   dynamic selector hooks and locking behavior must not be collapsed casually.
-
 - [`LassoCV`](../../statgpu/linear_model/cv/_lasso_cv.py) owns resolved-device
   input preparation. The shared [`_lasso._select_lasso_alpha_cv`](../../statgpu/linear_model/wrappers/_lasso.py)
   entry lazily delegates through device context, exact uniform-weight routing,
   and the unchanged weighted/unweighted numerical paths. This explicit chain
   also serves knockoff consumers and preserves historical dynamic delegates.
   Weighted/uniform installers are no-ops; the affinity installer still owns the
-  shared AUTO fit-device resolver. Compatibility modules are therefore not all
-  side-effect-free, and the selector still has required delegation layers.
+  shared AUTO fit-device resolver (with reload-safe capture). Compatibility
+  modules are therefore not all side-effect-free, and the selector still has
+  required delegation layers.
+- [`_no_inference_public_validation_reset_contract`](../../statgpu/linear_model/penalized/_no_inference_public_validation_reset_contract.py)
+  is the canonical owner of PGLM finite-validation cleanup
+  (`_cleanup_failed_public_finite_validation`, `_cleanup_public_finite_validation`,
+  `_best_effort_cleanup`, and `_direct_cleanup`).
+  `_latest_review_fix_contract._install_public_validation_cleanup_contract` is
+  a no-op and `_cleanup_failed_public_finite_validation_safe` delegates to the
+  canonical owner; `_final_finite_validation_cleanup_contract` no longer rebinds
+  the reset-contract cleanup helper, retaining only its
+  `_fit_with_direct_finite_cleanup` direct-cleanup capture and compatibility
+  delegator.
 
 This is not a general removal of fit wrappers. The PGLM stack still coordinates
 finite validation, inference-device controls, direct cleanup capture,

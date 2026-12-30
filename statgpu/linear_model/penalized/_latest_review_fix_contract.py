@@ -8,7 +8,6 @@ import numpy as np
 
 from statgpu.backends._array_ops import _linalg_exception_is_rank_failure
 
-from ..wrappers._linear import LinearRegression
 from ._base import PenalizedGeneralizedLinearModel
 from ._inference_mixin import _PenalizedInferenceMixin
 from . import _no_inference_public_validation_reset_contract as _public_reset_contract

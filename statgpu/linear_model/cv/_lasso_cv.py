@@ -358,7 +358,7 @@ class LassoCV(CVEstimatorBase):
     _prepare_cv_inputs_without_affinity.__name__ = "_prepare_cv_inputs_for_resolved_device"
     _prepare_cv_inputs_without_affinity.__qualname__ = "LassoCV._prepare_cv_inputs_for_resolved_device"
 
-    @wraps(_prepare_cv_inputs_without_affinity)
+    @wraps(_prepare_cv_inputs_without_affinity, assigned=("__annotations__",))
     def _prepare_cv_inputs_for_resolved_device(
         self, X, y, sample_weight, device_name: str
     ):

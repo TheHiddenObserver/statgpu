@@ -102,7 +102,9 @@ Keep this distinction when changing abstractions or documentation.
 
 The five public Quantile input boundaries are enforced in
 [`_quantile_solver_guard.py`](../../statgpu/solvers/_quantile_solver_guard.py),
-[`_quantile_irls_validation_contract.py`](../../statgpu/losses/_quantile_irls_validation_contract.py),
+[`_quantile.py`](../../statgpu/losses/_quantile.py) (`QuantileLoss.irls`, with
+[`_quantile_irls_validation_contract.py`](../../statgpu/losses/_quantile_irls_validation_contract.py)
+retained as a no-op compatibility stub),
 [`_quantile_proximal_public_contract.py`](../../statgpu/solvers/_quantile_proximal_public_contract.py),
 and [`_fista_lla_group_contract.py`](../../statgpu/solvers/_fista_lla_group_contract.py).
 Their strict one-dimensional low-level response requirement is separate from

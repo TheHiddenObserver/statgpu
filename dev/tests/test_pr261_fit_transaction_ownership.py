@@ -2,6 +2,7 @@
 
 import importlib
 import inspect
+from pathlib import Path
 import pickle
 import subprocess
 import sys
@@ -180,4 +181,10 @@ for cls in (LinearRegression, Ridge):
     assert model._fitted
     assert pickle.loads(pickle.dumps(cls.fit)) is cls.fit
 """
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+        capture_output=True,
+        text=True,
+    )

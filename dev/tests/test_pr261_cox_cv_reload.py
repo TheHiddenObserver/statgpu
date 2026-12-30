@@ -3,6 +3,7 @@
 from functools import wraps
 import importlib
 import inspect
+from pathlib import Path
 import pickle
 import subprocess
 import sys
@@ -140,8 +141,13 @@ for _ in range(3):
 assert survival.CoxPHCV.__init__ is init
 assert survival.CoxPHCV._fit_cv is fit
 """
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True,
-                            text=True, timeout=60)
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
     assert result.returncode == 0, result.stdout + result.stderr
 
 

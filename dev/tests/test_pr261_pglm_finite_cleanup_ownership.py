@@ -1,5 +1,6 @@
 """Canonical PGLM cleanup ownership and legacy entry point regressions."""
 
+from pathlib import Path
 import pickle
 import subprocess
 import sys
@@ -41,7 +42,11 @@ def test_historical_installers_do_not_replace_active_cleanup():
                 assert PGLM.fit is fit
                 assert PGLM._reset_fit_state is reset_fit
     """
-    subprocess.run([sys.executable, "-c", textwrap.dedent(script)], check=True)
+    subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        cwd=Path(__file__).resolve().parents[2],
+        check=True,
+    )
 
 
 @pytest.mark.parametrize(

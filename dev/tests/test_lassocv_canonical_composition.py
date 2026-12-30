@@ -1,8 +1,10 @@
 """Ownership and compatibility regressions for the shared LassoCV selector."""
 
+import importlib
 import inspect
 import pickle
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -133,3 +135,91 @@ def test_knockoff_consumer_uses_canonical_selector(monkeypatch):
     result = knockoff._lasso_coef_diff_statistics(X, X + .2, np.arange(12.), np, random_state=5, cv_folds=2, n_alphas=2)
     assert result.shape == (2,)
     assert calls == [('select', (12, 4), 'cpu'), ('fit', .1)]
+
+
+def test_canonical_selector_preserves_metadata_pickling_and_later_replacements(monkeypatch):
+    selector = lasso._select_lasso_alpha_cv
+    assert selector.__module__ == lasso.__name__
+    assert selector.__name__ == '_select_lasso_alpha_cv'
+    assert selector.__qualname__ == '_select_lasso_alpha_cv'
+    assert 'shared device -> uniform-weight -> weighted/unweighted selector' in (selector.__doc__ or '')
+    assert getattr(selector, affinity._SELECTOR_AFFINITY_MARKER, False) is True
+    assert inspect.signature(selector) == inspect.signature(weighted._weighted_select_lasso_alpha_cv)
+    assert pickle.loads(pickle.dumps(selector)) is selector
+    assert (
+        LassoCV._prepare_cv_inputs_for_resolved_device.__doc__
+        == 'Prepare CV operands on the resolved backend and concrete design device.'
+    )
+
+    def later_selector(a, b):
+        """Custom later selector."""
+        return a, b
+
+    monkeypatch.setattr(lasso, '_select_lasso_alpha_cv', later_selector)
+    importlib.reload(affinity)
+    assert lasso._select_lasso_alpha_cv is later_selector
+    assert later_selector.__name__ == 'later_selector'
+    assert later_selector.__doc__ == 'Custom later selector.'
+    assert inspect.signature(later_selector) == inspect.signature(lambda a, b: None)
+
+
+def test_affinity_module_reload_is_idempotent_without_recursion():
+    repo_root = Path(__file__).resolve().parents[2]
+    code = """
+import importlib
+import numpy as np
+from statgpu.linear_model import (
+    ElasticNet,
+    Lasso,
+    LassoCV,
+    PenalizedLinearRegression,
+    Ridge,
+)
+from statgpu.linear_model import _lassocv_device_affinity_contract as affinity
+from statgpu.linear_model import _penalized_inference_api_contract as api_contract
+
+resolver_before = api_contract._input_native_device
+original_before = affinity._ORIGINAL_INPUT_NATIVE_DEVICE
+
+for _ in range(3):
+    importlib.reload(affinity)
+    affinity.install_lassocv_device_affinity_contract()
+
+assert api_contract._input_native_device is resolver_before
+assert affinity._ORIGINAL_INPUT_NATIVE_DEVICE is original_before
+
+rng = np.random.default_rng(261)
+X = rng.normal(size=(24, 3))
+y = 0.5 + X @ np.array([1.1, -0.4, 0.3]) + rng.normal(scale=0.1, size=24)
+for est in (
+    Lasso(alpha=0.1, device='cpu', compute_inference=False),
+    Ridge(alpha=0.1, device='cpu', compute_inference=False),
+    ElasticNet(alpha=0.1, device='cpu', compute_inference=False),
+    PenalizedLinearRegression(alpha=0.1, device='cpu', compute_inference=False),
+    LassoCV(alphas=[0.05, 0.2], cv=2, device='cpu', compute_inference=False),
+):
+    fitted = est.fit(X, y)
+    assert fitted._fitted
+
+# Custom outer wrapper around the installed resolver must survive reload without recursing.
+seen = []
+def custom_resolver(model, X_arg):
+    seen.append(type(model).__name__)
+    return resolver_before(model, X_arg)
+
+api_contract._input_native_device = custom_resolver
+importlib.reload(affinity)
+affinity.install_lassocv_device_affinity_contract()
+assert api_contract._input_native_device is custom_resolver
+assert affinity._ORIGINAL_INPUT_NATIVE_DEVICE is original_before
+assert Lasso(alpha=0.1, device='cpu', compute_inference=False).fit(X, y)._fitted
+assert 'Lasso' in seen
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -61,7 +61,27 @@ _AFFINITY_MARKER = "__statgpu_pr138_lassocv_device_affinity__"
 _AUTO_REFIT_MARKER = "__statgpu_pr138_lassocv_auto_refit_device__"
 _SELECTOR_AFFINITY_MARKER = "__statgpu_pr138_lassocv_selector_device_affinity__"
 _ORIGINAL_PREPARE = LassoCV._prepare_cv_inputs_without_affinity
-_ORIGINAL_INPUT_NATIVE_DEVICE = _api_contract._input_native_device
+_PREVIOUS_ORIGINAL_INPUT_NATIVE_DEVICE = globals().get(
+    "_ORIGINAL_INPUT_NATIVE_DEVICE"
+)
+_PREVIOUS_INSTALLED_API_CONTRACT = globals().get("_INSTALLED_API_CONTRACT")
+_INSTALLED_API_CONTRACT = _PREVIOUS_INSTALLED_API_CONTRACT
+_CURRENT_INPUT_NATIVE_DEVICE = _api_contract._input_native_device
+if getattr(_CURRENT_INPUT_NATIVE_DEVICE, _AUTO_REFIT_MARKER, False):
+    _ORIGINAL_INPUT_NATIVE_DEVICE = getattr(
+        _CURRENT_INPUT_NATIVE_DEVICE,
+        "_statgpu_original",
+        _PREVIOUS_ORIGINAL_INPUT_NATIVE_DEVICE,
+    )
+elif (
+    _PREVIOUS_INSTALLED_API_CONTRACT is _api_contract
+    and _PREVIOUS_ORIGINAL_INPUT_NATIVE_DEVICE is not None
+    and getattr(_CURRENT_INPUT_NATIVE_DEVICE, "__module__", None)
+    != _api_contract.__name__
+):
+    _ORIGINAL_INPUT_NATIVE_DEVICE = _PREVIOUS_ORIGINAL_INPUT_NATIVE_DEVICE
+else:
+    _ORIGINAL_INPUT_NATIVE_DEVICE = _CURRENT_INPUT_NATIVE_DEVICE
 _ORIGINAL_SELECT = _uniform._select_lasso_alpha_cv
 
 
@@ -163,23 +183,46 @@ def _select_lasso_alpha_cv_on_design_device(X, y, *args, **kwargs):
 
 def install_lassocv_device_affinity_contract():
     """Install only the still-shared AUTO fit-device resolver."""
+    global _INSTALLED_API_CONTRACT
     current_resolver = _api_contract._input_native_device
-    if not getattr(current_resolver, _AUTO_REFIT_MARKER, False):
-        setattr(
-            _input_native_or_resolved_lassocv_device,
-            _AUTO_REFIT_MARKER,
-            True,
-        )
-        _api_contract._input_native_device = _input_native_or_resolved_lassocv_device
+    if getattr(current_resolver, _AUTO_REFIT_MARKER, False):
+        _INSTALLED_API_CONTRACT = _api_contract
+        return
+    if (
+        _INSTALLED_API_CONTRACT is _api_contract
+        and getattr(current_resolver, "__module__", None)
+        != _api_contract.__name__
+    ):
+        return
+    setattr(
+        _input_native_or_resolved_lassocv_device,
+        _AUTO_REFIT_MARKER,
+        True,
+    )
+    setattr(
+        _input_native_or_resolved_lassocv_device,
+        "_statgpu_original",
+        _ORIGINAL_INPUT_NATIVE_DEVICE,
+    )
+    _api_contract._input_native_device = _input_native_or_resolved_lassocv_device
+    _INSTALLED_API_CONTRACT = _api_contract
 
 
 # Preserve the historical shared selector signature/markers without replacing
-# its canonical entry. Only the AUTO fit resolver still needs installation.
+# its canonical entry, clobbering custom replacements on reload, or overwriting
+# canonical identity/docstring/pickling metadata. Only the AUTO fit resolver
+# still needs installation.
 setattr(_select_lasso_alpha_cv_on_design_device, _SELECTOR_AFFINITY_MARKER, True)
-functools.update_wrapper(
+if getattr(
     _lasso_impl._select_lasso_alpha_cv,
-    _select_lasso_alpha_cv_on_design_device,
-)
+    "_statgpu_canonical_select_lasso_alpha_cv",
+    False,
+):
+    functools.update_wrapper(
+        _lasso_impl._select_lasso_alpha_cv,
+        _select_lasso_alpha_cv_on_design_device,
+        assigned=("__annotations__",),
+    )
 
 
 __all__ = [

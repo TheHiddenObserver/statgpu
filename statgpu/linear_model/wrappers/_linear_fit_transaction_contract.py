@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from ._linear import LinearRegression
-
 
 _MISSING = object()
 
