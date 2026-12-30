@@ -9,6 +9,7 @@ from __future__ import annotations
 
 __all__ = ["fista_solver"]
 
+import math
 import warnings
 import numpy as np
 from statgpu.backends import _resolve_backend, _to_numpy
@@ -263,6 +264,10 @@ def fista_solver(
     n_samples = X_proc.shape[0]
     _pen_name_lower = _penalty_name(penalty)
     _non_smooth = _pen_name_lower not in ("none", "null", "l2", "")
+    _is_smooth_objective = (
+        bool(getattr(loss, "smooth_gradient", True))
+        and not _non_smooth
+    )
     _gpu_excluded = getattr(loss, '_gpu_loop_excluded', False) and not cv_mode
     # Async GPU loop: skip backtracking, use fixed step size.
     # For squared_error + non-smooth penalties, Lipschitz is exact → no backtracking needed.
@@ -291,6 +296,7 @@ def fista_solver(
         _is_gpu
         and _loss_name_lower == "quantile"
         and not _non_smooth
+        and not _is_smooth_objective
     )
     _quantile_gpu_l2_alpha = 0.0
     _quantile_gpu_l2_width = n_features
@@ -554,6 +560,7 @@ def fista_solver(
             _bt_accepted = False
             _accepted_quantile_check = None
             _accepted_quadratic_check = None
+            _accepted_diff_sq_dev = None
             for _bt in range(20):
                 w_tilde = y_k - step * grad
                 coef_new = penalty.proximal(w_tilde, step, backend=backend)
@@ -566,7 +573,8 @@ def fista_solver(
                 else:
                     q_new_dev = loss.value(X_proc, y_proc, coef_new)
                 _q_new_dev_last = q_new_dev
-                bound_dev = q_yk_dev + _dot_dev(grad, diff) + 0.5 * L * _sum_sq_dev(diff)
+                _diff_sq_dev = _sum_sq_dev(diff)
+                bound_dev = q_yk_dev + _dot_dev(grad, diff) + 0.5 * L * _diff_sq_dev
                 slack_dev = bound_dev + _SLACK_TOLERANCE - q_new_dev
 
                 if _quantile_gpu_every_iter_check:
@@ -615,10 +623,16 @@ def fista_solver(
                     # Quadratic smooth penalties also use backtracking, not
                     # the async loop. Piggyback their stopping metrics on the
                     # Armijo synchronization, but retain only accepted trials.
-                    _slack_f, _trial_obj_f, _trial_conv_f = _sync_scalars(
+                    (
+                        _slack_f,
+                        _trial_obj_f,
+                        _trial_conv_f,
+                        _trial_diff_sq_f,
+                    ) = _sync_scalars(
                         slack_dev,
                         q_new_dev,
                         _abs_sum_dev(coef_new - coef_old),
+                        _diff_sq_dev,
                         backend=backend,
                     )
                 else:
@@ -626,6 +640,7 @@ def fista_solver(
 
                 if _slack_f >= 0:
                     _bt_accepted = True
+                    _accepted_diff_sq_dev = _diff_sq_dev
                     if _quantile_gpu_every_iter_check:
                         _accepted_quantile_check = (
                             _trial_obj_f,
@@ -635,7 +650,11 @@ def fista_solver(
                             _trial_penalty_f,
                         )
                     elif _is_gpu and _is_quadratic:
-                        _accepted_quadratic_check = (_trial_obj_f, _trial_conv_f)
+                        _accepted_quadratic_check = (
+                            _trial_obj_f,
+                            _trial_conv_f,
+                            _trial_diff_sq_f,
+                        )
                     break
                 L *= 1.5
                 step = 1.0 / L
@@ -655,27 +674,36 @@ def fista_solver(
             # Quadratic backtracking convergence on every backend. Smooth
             # GPU penalties do not enter the async or non-quadratic blocks;
             # without this check even a stationary solution exhausts max_iter.
-            # Keep CPU coefficient-change/objective-stability semantics and
-            # evaluate only the accepted (possibly weighted) trial.
+            # Smooth quadratic objectives require both coefficient-change and
+            # proximal-gradient stationarity; non-smooth quadratic objectives
+            # retain the objective-stability fallback. Evaluate only the
+            # accepted (possibly weighted) trial.
             if _is_quadratic:
                 if _accepted_quadratic_check is not None:
-                    _obj_val_f, _conv_f = _accepted_quadratic_check
+                    _obj_val_f, _conv_f, _diff_sq_f = _accepted_quadratic_check
                 else:
                     _obj_val_f = float(loss.value(X_proc, y_proc, coef) if sample_weight is None
                                        else loss.fused_value_and_gradient(X_proc, y_proc, coef, sample_weight=_sw_arr)[0])
                     _conv_dev = _abs_sum_dev(coef - coef_old)
                     _conv_f = float(_conv_dev)
+                    _diff_sq_f = float(_accepted_diff_sq_dev)
                 _obj_val_f += _tracking_penalty_value(penalty, coef)
-                if _conv_f < tol:
-                    converged = True
-                    break
-                if iteration > 20 and abs(_obj_val_f - _obj_prev_f) < tol * max(abs(_obj_val_f), 1.0):
-                    _obj_stable_count += 1
-                    if _obj_stable_count >= 5:
+                if _is_smooth_objective:
+                    _pg_norm_f = L * math.sqrt(max(_diff_sq_f, 0.0))
+                    if _conv_f < tol and _pg_norm_f < tol:
                         converged = True
                         break
                 else:
-                    _obj_stable_count = 0
+                    if _conv_f < tol:
+                        converged = True
+                        break
+                    if iteration > 20 and abs(_obj_val_f - _obj_prev_f) < tol * max(abs(_obj_val_f), 1.0):
+                        _obj_stable_count += 1
+                        if _obj_stable_count >= 5:
+                            converged = True
+                            break
+                    else:
+                        _obj_stable_count = 0
                 _obj_prev_f = _obj_val_f
 
             # ═══ GPU: batch ALL checks into ONE sync every _check_interval iterations ═══
@@ -716,17 +744,36 @@ def fista_solver(
                         )
                         _q_new_dev_last = None
 
-                        # ONE sync: (objective, coef_norm, coef_change_norm)
+                        # ONE sync: (objective, [coef_norm], coef_change_norm, [diff_sq])
                         _need_norm = (iteration > 10)
-                        if _need_norm:
-                            _obj_val_f, _coef_norm_f, _conv_f = _sync_scalars(
-                                _obj_dev, _norm2_dev(coef), _conv_dev, backend=backend
-                            )
+                        if _is_smooth_objective:
+                            if _need_norm:
+                                _obj_val_f, _coef_norm_f, _conv_f, _diff_sq_f = _sync_scalars(
+                                    _obj_dev,
+                                    _norm2_dev(coef),
+                                    _conv_dev,
+                                    _accepted_diff_sq_dev,
+                                    backend=backend,
+                                )
+                            else:
+                                _obj_val_f, _conv_f, _diff_sq_f = _sync_scalars(
+                                    _obj_dev,
+                                    _conv_dev,
+                                    _accepted_diff_sq_dev,
+                                    backend=backend,
+                                )
+                                _coef_norm_f = 0.0
                         else:
-                            _obj_val_f, _conv_f = _sync_scalars(
-                                _obj_dev, _conv_dev, backend=backend
-                            )
-                            _coef_norm_f = 0.0
+                            if _need_norm:
+                                _obj_val_f, _coef_norm_f, _conv_f = _sync_scalars(
+                                    _obj_dev, _norm2_dev(coef), _conv_dev, backend=backend
+                                )
+                            else:
+                                _obj_val_f, _conv_f = _sync_scalars(
+                                    _obj_dev, _conv_dev, backend=backend
+                                )
+                                _coef_norm_f = 0.0
+                            _diff_sq_f = 0.0
 
                     _finite_ok = np.isfinite(_obj_val_f)
 
@@ -763,24 +810,47 @@ def fista_solver(
                             coef = _zeros(n_features, backend, ref_tensor=X_proc)
                         y_k = _copy_arr(coef); t_k = 1.0; L *= 2.0
                         continue
-                    elif _obj_val_f < _obj_best_fista:
+                    elif (
+                        _obj_val_f <= _obj_best_fista
+                        if _is_smooth_objective
+                        else _obj_val_f < _obj_best_fista
+                    ):
                         _obj_best_fista = _obj_val_f
                         _coef_best_fista = _copy_arr(coef)
 
-                    # Convergence: coefficient change OR objective stability
-                    # Adaptive penalties (adaptive_l1, group_scad, etc.) cause
-                    # coefficients to oscillate near the optimum, so coef_diff
-                    # never reaches tol.  Check objective stability as fallback.
-                    if _conv_f < tol:
-                        converged = True
-                        break
-                    if iteration > 20 and abs(_obj_val_f - _obj_prev_f) < tol * max(abs(_obj_val_f), 1.0):
-                        _obj_stable_count += 1
-                        if _obj_stable_count >= 5:
+                    # Convergence:
+                    # Smooth objectives (smooth loss + smooth/no penalty) must
+                    # satisfy both iterate stability and proximal-gradient
+                    # stationarity L * ||coef - y_k||_2 < tol.  Do not apply
+                    # objective-stability early stopping to smooth objectives:
+                    # objective differences vanish as O(||coef - coef*||^2),
+                    # which aborts FISTA prematurely at O(sqrt(tol)) parameter
+                    # and inference error.  Adaptive/non-smooth penalties and
+                    # non-smooth losses retain the objective-stability fallback.
+                    if _is_smooth_objective:
+                        _pg_norm_f = L * math.sqrt(max(_diff_sq_f, 0.0))
+                        if _conv_f < tol and _pg_norm_f < tol:
+                            if (
+                                _coef_best_fista is None
+                                or _obj_val_f
+                                <= _obj_best_fista
+                                + 1e-12 * max(abs(_obj_best_fista), 1.0)
+                            ):
+                                _obj_best_fista = min(_obj_best_fista, _obj_val_f)
+                                _coef_best_fista = _copy_arr(coef)
                             converged = True
                             break
                     else:
-                        _obj_stable_count = 0
+                        if _conv_f < tol:
+                            converged = True
+                            break
+                        if iteration > 20 and abs(_obj_val_f - _obj_prev_f) < tol * max(abs(_obj_val_f), 1.0):
+                            _obj_stable_count += 1
+                            if _obj_stable_count >= 5:
+                                converged = True
+                                break
+                        else:
+                            _obj_stable_count = 0
                     _obj_prev_f = _obj_val_f
 
                     # Periodic Lipschitz recompute
@@ -797,10 +867,51 @@ def fista_solver(
 
                 # Quick convergence check (just sync convergence metric)
                 elif _do_conv_check:
-                    _conv_f = _to_float_scalar(_conv_dev)
-                    if _conv_f < tol:
-                        converged = True
-                        break
+                    if _is_smooth_objective:
+                        _conv_f, _diff_sq_f = _sync_scalars(
+                            _conv_dev, _accepted_diff_sq_dev, backend=backend
+                        )
+                        _pg_norm_f = L * math.sqrt(max(_diff_sq_f, 0.0))
+                        if _conv_f < tol and _pg_norm_f < tol:
+                            _final_obj_dev = (
+                                _q_new_dev_last
+                                if _q_new_dev_last is not None
+                                else (
+                                    loss.fused_value_and_gradient(
+                                        X_proc,
+                                        y_proc,
+                                        coef,
+                                        sample_weight=_sw_arr,
+                                    )[0]
+                                    if sample_weight is not None
+                                    else loss.value(X_proc, y_proc, coef)
+                                )
+                            )
+                            _final_obj_f = _to_float_scalar(
+                                _final_obj_dev
+                            ) + _tracking_penalty_value(penalty, coef)
+                            if not np.isfinite(_final_obj_f):
+                                if _coef_best_fista is not None:
+                                    coef = _copy_arr(_coef_best_fista)
+                                y_k = _copy_arr(coef); t_k = 1.0; L *= 2.0
+                                continue
+                            if (
+                                _coef_best_fista is None
+                                or _final_obj_f
+                                <= _obj_best_fista
+                                + 1e-12 * max(abs(_obj_best_fista), 1.0)
+                            ):
+                                _obj_best_fista = min(
+                                    _obj_best_fista, _final_obj_f
+                                )
+                                _coef_best_fista = _copy_arr(coef)
+                            converged = True
+                            break
+                    else:
+                        _conv_f = _to_float_scalar(_conv_dev)
+                        if _conv_f < tol:
+                            converged = True
+                            break
 
                     # Lipschitz recompute (reuse convergence sync)
                     if _do_lip_check:
@@ -840,21 +951,41 @@ def fista_solver(
                     else:
                         coef = _zeros(n_features, backend, ref_tensor=X_proc)
                     y_k = _copy_arr(coef); t_k = 1.0; L *= 2.0; continue
-                elif _obj_val_f < _obj_best_fista:
+                elif (
+                    _obj_val_f <= _obj_best_fista
+                    if _is_smooth_objective
+                    else _obj_val_f < _obj_best_fista
+                ):
                     _obj_best_fista = _obj_val_f
                     _coef_best_fista = _copy_arr(coef)
 
-                # Convergence: coefficient change OR objective stability
-                if _conv_f < tol:
-                    converged = True
-                    break
-                if iteration > 20 and abs(_obj_val_f - _obj_prev_f) < tol * max(abs(_obj_val_f), 1.0):
-                    _obj_stable_count += 1
-                    if _obj_stable_count >= 5:
+                # Convergence: smooth objectives require iterate stability plus
+                # proximal-gradient stationarity (no premature objective-change
+                # stop); non-smooth objectives retain the stability fallback.
+                if _is_smooth_objective:
+                    _pg_norm_f = L * math.sqrt(max(float(_accepted_diff_sq_dev), 0.0))
+                    if _conv_f < tol and _pg_norm_f < tol:
+                        if (
+                            _coef_best_fista is None
+                            or _obj_val_f
+                            <= _obj_best_fista
+                            + 1e-12 * max(abs(_obj_best_fista), 1.0)
+                        ):
+                            _obj_best_fista = min(_obj_best_fista, _obj_val_f)
+                            _coef_best_fista = _copy_arr(coef)
                         converged = True
                         break
                 else:
-                    _obj_stable_count = 0
+                    if _conv_f < tol:
+                        converged = True
+                        break
+                    if iteration > 20 and abs(_obj_val_f - _obj_prev_f) < tol * max(abs(_obj_val_f), 1.0):
+                        _obj_stable_count += 1
+                        if _obj_stable_count >= 5:
+                            converged = True
+                            break
+                    else:
+                        _obj_stable_count = 0
                 _obj_prev_f = _obj_val_f
 
                 # Lipschitz recompute

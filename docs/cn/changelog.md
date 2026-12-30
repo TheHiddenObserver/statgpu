@@ -1,9 +1,33 @@
 # Changelog
 
 > 语言：中文<br>
-> 最后更新：2026-10-24<br>
+> 最后更新：2026-12-29<br>
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
+
+## 未发布 — 光滑目标 FISTA 收敛与 GLM 推断精度修复
+
+### 修复
+
+- 修复 `fista_solver`（`statgpu/solvers/_fista.py`）在光滑目标函数上因目标值变化容差过早停止的问题：在 NumPy、CuPy 与 Torch 后端统一要求迭代系数变化与近端梯度平稳性（`L * ||coef - y_k||_2 < tol`）同时满足收敛条件，同时为非光滑惩罚与非光滑损失（如分位数回归）保留目标稳定性回退，并同步更新 `docs/cn/guides/solver-algorithms.md`。
+- 显式指定 `solver="fista"` 时后端始终执行真正的 FISTA 求解（不切换到其他优化器），并在各 GLM 分布族、连接函数及加权拟合上达到与无惩罚 IRLS 及 `statsmodels` 一致的参数估计、标准误、置信区间与 p 值精度。
+
+## 未发布 — 逆高斯均值裁剪、离散度与交叉验证对齐
+
+### 修复
+
+- 将 `InverseGaussianLoss` 的均值裁剪区间统一对齐为 `float64` 下的 `[1e-10, 1e6]`（`float32` 下保留 `1e-6` 下限），同步更新融合内核与惩罚交叉验证的逆高斯目标/残差函数，并加固 NumPy、CuPy 与 Torch 后端 `_clip_grad_on_device` 的 `float32` 梯度范数防溢出计算，修复 IRLS 在有效小均值与大均值区间停滞及 `float32` 梯度溢出问题。
+- 移除逆高斯 Pearson 离散度计算（`_default_dispersion`、`glm_pearson_dispersion` 及 SCAD/MCP oracle 推断）中针对 $V(\mu)=\mu^3$ 的 `1e-10` 人为下限，避免有效小均值（$\mu < 4.64\times 10^{-4}$）下的 `nonrobust` 标准误被静默低估，并同步更新 `docs/cn/guides/penalized-glm-inference.md`。
+
+## 未发布 — 双语文档网站入口与 Dashboard v1.2 集成
+
+### 新增
+
+- 接入 VitePress 双语文档网站（`docs/.vitepress/`、`docs/index.md`、`docs/{en,cn}/index.md`）、GitHub 兼容标题锚点、压缩本地搜索、组装产物校验脚本以及 `/statgpu/` 与 `/` 双 base 可复现构建检查。
+- 集成 `StaticJsonBenchmarkProvider`（同时支持 Schema `1.1.0` 与 `1.2.0`）、硬件分组环境选择（`physical_env_id`）以及耗时图、收敛、交叉验证和验证面板的基准会话/数据来源列，并完整保留本地诊断预览、主机 CPU 线程限制筛选与概览表来源溯源。
+- 移除 `docs/assets/benchmarks/` 与 `frontend/public/data/` 下的已提交生成产物，改由 CI 确定性组装与已跟踪产物门禁保障；`https://statgpu.github.io/` 的线上发布仍由 `statgpu/statgpu.github.io` 仓库统一负责。
+
+## 未发布 — 本地基准数据整合
 
 ### 修复 (2026-10-25)
 

@@ -1,11 +1,35 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-10-24<br>
+> Last updated: 2026-12-29<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 
 This page records user-visible changes for current and recent statgpu releases.
+
+## Unreleased — Smooth-objective FISTA convergence and GLM inference accuracy
+
+### Fixed
+
+- Fixed premature objective-stability early stopping for smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`), requiring proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch while keeping the stability fallback for non-smooth penalties and non-smooth losses, and updated `docs/en/guides/solver-algorithms.md`.
+- Explicit `solver="fista"` GLM fits continue executing pure FISTA without switching optimizers and now match unpenalized IRLS and `statsmodels` parameters, standard errors, confidence intervals, and p-values across GLM families, links, and analytic weights.
+
+## Unreleased — Inverse-Gaussian mean bounds, dispersion, and CV alignment
+
+### Fixed
+
+- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with a `1e-6` lower floor in `float32`) across IRLS, fused kernels, and penalized CV scoring, and hardened `_clip_grad_on_device` norm computation against `float32` squaring overflow across NumPy, CuPy, and Torch so IRLS no longer stalls on valid small or large inverse-Gaussian means and `float32` gradients do not overflow.
+- Removed the `1e-10` variance floor on inverse-Gaussian Pearson dispersion (`_default_dispersion`, `glm_pearson_dispersion`, and SCAD/MCP oracle inference) so `nonrobust` standard errors remain accurate for valid small means below `4.64e-4`, and updated `docs/en/guides/penalized-glm-inference.md`.
+
+## Unreleased — Bilingual website portal and Dashboard v1.2 integration
+
+### Added
+
+- Added the bilingual VitePress documentation portal (`docs/.vitepress/`, `docs/index.md`, `docs/{en,cn}/index.md`), GitHub-compatible heading anchors, compressed local search, assembled-site verification scripts, and side-by-side `/statgpu/` and `/` reproducible build checks.
+- Integrated `StaticJsonBenchmarkProvider` (accepting Schema `1.1.0` and `1.2.0`), hardware-group environment selection (`physical_env_id`), and benchmark-session/source provenance in Timing, Convergence, Cross-validation, and Validation views while preserving local diagnostic preview, Host CPU thread limits, and expandable overview provenance.
+- Removed committed generated dashboard bundles under `docs/assets/benchmarks/` and `frontend/public/data/` in favor of deterministic CI assembly and tracked-artifact guards; public deployment to `https://statgpu.github.io/` remains owned by `statgpu/statgpu.github.io`.
+
+## Unreleased — Local benchmark-data integration
 
 ### Fixed (2026-10-25)
 

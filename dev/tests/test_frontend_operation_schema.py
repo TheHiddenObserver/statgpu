@@ -1,18 +1,35 @@
 """Schema compatibility and non-fit evidence contract (synthetic, not runtime evidence)."""
 from copy import deepcopy
+from functools import lru_cache
 import json
 from pathlib import Path
+import sys
 
 import jsonschema
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA = json.loads((ROOT / 'dev/benchmarks/benchmark_frontend_schema.json').read_text())
+SCHEMA = json.loads((ROOT / 'dev/benchmarks/benchmark_frontend_schema.json').read_text(encoding='utf-8'))
+
+
+@lru_cache(maxsize=1)
+def _canonical_v11_bundle():
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from dev.benchmarks.frontend_data.registry import load_manifest
+    from dev.benchmarks.generate_benchmark_data import generate
+
+    manifest = load_manifest(ROOT)
+    assert manifest is not None
+    data, _, _ = generate(
+        ROOT / 'results', deterministic=True, manifest=manifest, strict_sources=True,
+    )
+    return data
 
 
 def bundle():
-    data = json.loads((ROOT / 'frontend/public/data/benchmark_data.json').read_text())
-    data['runs'] = [deepcopy(data['runs'][0])]
+    data = deepcopy(_canonical_v11_bundle())
+    data['runs'] = [data['runs'][0]]
     return data
 
 

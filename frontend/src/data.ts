@@ -1,79 +1,39 @@
 import type {
-  BenchmarkData,
   FilterOptions,
-  ParseReport,
   Run,
-  SourceInventory,
 } from './schema';
+import { cpuThreadClass } from './provenance';
 import type { AppState } from './state';
-
-export { getUniqueScaleKeys } from './scales';
-export { isInferenceRun, isCrossValidationRun, getRunMetricScopes, getPrimaryMetricScope, getMetricScopeLabel, runHasMetricScope } from './metricScopes';
+import {
+  StaticJsonBenchmarkProvider,
+  type BenchmarkBundle,
+  type BenchmarkDataProvider,
+  type BenchmarkLoadOptions,
+} from './providers/benchmark';
 import { runHasMetricScope } from './metricScopes';
 
-const DATA_URL = `${import.meta.env.BASE_URL}data/benchmark_data.json`;
-const REPORT_URL = `${import.meta.env.BASE_URL}data/parse_report.json`;
-const INVENTORY_URL = `${import.meta.env.BASE_URL}data/source_inventory.json`;
+export { getUniqueScaleKeys } from './scales';
+export {
+  isInferenceRun,
+  isCrossValidationRun,
+  getRunMetricScopes,
+  getPrimaryMetricScope,
+  getMetricScopeLabel,
+  runHasMetricScope,
+} from './metricScopes';
 
-let cachedData: BenchmarkData | null = null;
-let cachedReport: ParseReport | null = null;
-let cachedInventory: SourceInventory | null = null;
+let activeProvider: BenchmarkDataProvider = new StaticJsonBenchmarkProvider({
+  baseUrl: import.meta.env.BASE_URL,
+});
 
-export async function fetchBenchmarkData(): Promise<BenchmarkData> {
-  if (cachedData) return cachedData;
-  const resp = await fetch(DATA_URL);
-  if (!resp.ok) throw new Error(`Failed to load benchmark data: ${resp.status}`);
-  const loadedData: BenchmarkData = await resp.json();
-  // Schema version check
-  const SUPPORTED = ['1.1.0', '1.2.0'];
-  if (!SUPPORTED.includes(loadedData.schema_version)) {
-    throw new Error(`Unsupported schema ${loadedData.schema_version}; expected ${SUPPORTED}`);
-  }
-  cachedData = loadedData;
-  return cachedData;
+export function setBenchmarkDataProvider(provider: BenchmarkDataProvider): void {
+  activeProvider = provider;
 }
 
-export async function fetchParseReport(): Promise<ParseReport | null> {
-  if (cachedReport) return cachedReport;
-  try {
-    const resp = await fetch(REPORT_URL);
-    if (!resp.ok) return null;
-    const raw = await resp.json();
-    if (raw.report_version !== '2.0') return null;
-    cachedReport = raw;
-    return cachedReport!;
-  } catch {
-    return null;
-  }
-}
-
-export async function fetchSourceInventory(): Promise<SourceInventory | null> {
-  if (cachedInventory) return cachedInventory;
-  try {
-    const resp = await fetch(INVENTORY_URL);
-    if (!resp.ok) return null;
-    const raw = await resp.json();
-    if (raw.inventory_version !== '2.0') return null;
-    const requiredCounts = [
-      'discovered_json_artifacts',
-      'classified_candidate_sources',
-      'eligible_sources',
-      'registered_sources',
-      'available_registered_sources',
-      'parsed_registered_sources',
-      'eligible_unregistered_sources',
-      'not_canonical_ready_sources',
-      'historical_or_excluded_sources',
-      'unclassified_artifacts',
-    ];
-    if (requiredCounts.some(key => !Number.isInteger(raw[key]) || raw[key] < 0)) {
-      return null;
-    }
-    cachedInventory = raw as SourceInventory;
-    return cachedInventory;
-  } catch {
-    return null;
-  }
+export function loadBenchmarkBundle(
+  options?: BenchmarkLoadOptions,
+): Promise<BenchmarkBundle> {
+  return activeProvider.loadBundle(options);
 }
 
 export function getUniqueValues(runs: Run[], field: string): string[] {
@@ -114,7 +74,7 @@ export function filterRuns(
     if (!hasCat) return false;
 
     // Environment filter
-    if (state.selectedEnvId && r.env_id !== state.selectedEnvId) return false;
+    if (state.selectedEnvId && !state.selectedEnvIds.has(r.env_id)) return false;
 
     // Metric-scope filter. Inference and CV remain attached to their model
     // categories rather than being treated as separate statistical families.
@@ -124,6 +84,9 @@ export function filterRuns(
       !runHasMetricScope(r, state.selectedMetricScope)
     )
       return false;
+
+    if (!opts?.ignoreCpuThreads && state.selectedCpuThreads && state.selectedCpuThreads !== 'all' &&
+        cpuThreadClass(r) !== state.selectedCpuThreads) return false;
 
     // Model filter
     if (state.selectedModelId && r.model_id !== state.selectedModelId) return false;

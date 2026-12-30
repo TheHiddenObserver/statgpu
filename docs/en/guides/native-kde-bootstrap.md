@@ -4,6 +4,8 @@
 > Last updated: 2026-10-22  
 > Switch: [Chinese](../../cn/guides/native-kde-bootstrap.md)
 
+> **Version scope:** This guide describes unreleased source changes that are not included in the published 0.3.0 wheel or sdist. See the [changelog](../changelog.md#unreleased--working-tree-repairs) for release status. Updating the website does not publish a new package release.
+
 Use `kde_bootstrap_confidence_interval` or
 `kde_confidence_interval(method="bootstrap")` for pointwise percentile intervals
 of a smoothed density. CuPy and Torch perform sampling, resampling, bandwidth

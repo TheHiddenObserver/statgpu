@@ -2,6 +2,38 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — smooth-objective FISTA convergence and inference accuracy
+
+- Removed premature objective-stability early stopping on smooth objectives in `fista_solver` (`statgpu/solvers/_fista.py`) and required proximal-gradient stationarity (`L * ||coef - y_k||_2 < tol`) alongside iterate stability across NumPy, CuPy, and Torch backends, while preserving the stability fallback for non-smooth penalties and non-smooth losses (such as quantile).
+- Kept explicit `solver="fista"` GLM fits executing FISTA without substituting IRLS while reaching inference-grade parameter, standard error, covariance, and p-value accuracy across ordinary GLM families, typed wrappers, weighted fits, and CPU/GPU backends.
+- Updated the `statgpu/solvers/_fista.py` dependency digest in `dev/benchmarks/full_coverage_manifest.json`, documented the smooth-objective stopping criteria in `docs/{en,cn}/guides/solver-algorithms.md`, and added cross-family and multi-backend regression coverage in `dev/tests/test_fista_smooth_inference_contract.py`.
+
+## Unreleased — Inverse-Gaussian mean bounds, dispersion, and CV alignment (PR #266)
+
+- Aligned `InverseGaussianLoss` mean clipping bounds (`[1e-10, 1e6]` in `float64`, with `1e-6` lower floor in `float32` to prevent gradient-norm squaring overflow) with IRLS weights, fused GLM kernels, and penalized CV inverse-Gaussian primitives (`_res_invgauss`/`_val_invgauss`).
+- Removed the artificial `1e-10` variance floor on $V(\mu) = \mu^3$ for inverse-Gaussian Pearson dispersion in `_default_dispersion`, `glm_pearson_dispersion`, and SCAD/MCP `_oracle_pearson_dispersion`, preventing silent standard-error underestimation for valid small means ($\mu < 4.64\times 10^{-4}$).
+- Hardened `_clip_grad_on_device` norm computation against `float32` squaring overflow across NumPy, CuPy, and Torch, pinned Python 3.9 jobs in `.github/workflows/gaussian-inference.yml` to `ubuntu-24.04`, and updated bilingual oracle inference guides (`docs/{en,cn}/guides/penalized-glm-inference.md`) and contract tests.
+
+## Unreleased — bilingual website portal and Dashboard v1.2 integration
+
+- Added the bilingual VitePress documentation portal (`docs/.vitepress/`, `docs/index.md`, `docs/{en,cn}/index.md`), GitHub-compatible heading anchors, compressed local search, assembled-site verification scripts, and reproducible `/statgpu/` + `/` build gates.
+- Integrated `StaticJsonBenchmarkProvider` (supporting Schema `1.1.0` and `1.2.0`), hardware-group environment selection (`physical_env_id`), and benchmark-session/source provenance in Timing charts/tables and Convergence, Cross-validation, and Validation panels while preserving local diagnostic preview, Host CPU thread limits, and expandable overview provenance.
+- Removed committed generated dashboard bundles under `docs/assets/benchmarks/` and `frontend/public/data/` in favor of deterministic CI assembly and tracked-artifact guards; organization Pages deployment to `https://statgpu.github.io/` remains owned by `statgpu/statgpu.github.io`.
+
+## Unreleased — bilingual model guides, GPU starter guide, and acknowledgements
+
+- Added bilingual Lasso de-biased & simultaneous inference companion guides (`docs/{en,cn}/models/regression/lasso-inference.md`) with executable formula-reconstruction tests, updated for the released `0.3.0` `nodewise_alpha` interface.
+- Added bilingual Survival family overview pages (`docs/{en,cn}/models/survival/README.md`) and updated cross-links from `docs/{en,cn}/{README,models/README,models/regression/README,models/coxph}.md`.
+- Added bilingual GPU starter guides (`docs/{en,cn}/guides/when-to-use-gpu.md`), four self-contained accessible SVG illustrations (`docs/public/images/gpu-{work,journey}-{en,cn}.svg`), and bilingual acknowledgements pages (`docs/{en,cn}/acknowledgements.md`) with doc-contract tests.
+- Fixed unescaped LaTeX underscores in `covariance-min-cov-det.md` (`\text{support\_fraction}`) and `anova-posthoc.md` (`\texttt{mean\_diff}`), and enabled `/images/` link verification in `dev/validation/check_docs_contracts.py`.
+
+## Unreleased — diagnostic benchmark display & provenance (PR #260)
+
+- Completed explicit `sklearn` scoped-CV timing adapter with strict ingress, dimension, lineage, and optional runtime-version validation.
+- Added host CPU thread limit filtering (including `cpu_threads_observed_torch`) and expandable raw source provenance in the benchmark dashboard overview table.
+- Hardened native and external timing alias validation to withhold conflicting, duplicate, mismatched, or unqualified alias sources without aborting valid neighboring records.
+- Pinned Python 3.9 GitHub Actions checks in `benchmark-frontend.yml`, `test.yml`, and `release-package.yml` to `ubuntu-24.04`.
+
 ## Unreleased — local benchmark-data integration (2026-10-25)
 
 - Bound diagnostic rows to their exact registered source and rejected ambiguous duplicate source paths/IDs (PR #259).

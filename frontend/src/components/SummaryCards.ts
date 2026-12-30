@@ -91,7 +91,7 @@ export function renderSummaryCards(
       deterministic ? 'Deterministic' : new Date(data.generated).toLocaleDateString(),
       deterministic ? 'Build mode' : 'Generated',
       deterministic
-        ? 'The committed bundle uses stable ordering and deterministic metadata so CI can detect stale generated assets.'
+        ? 'The generated bundle uses stable ordering and deterministic metadata so CI can verify reproducible builds.'
         : 'Date on which the current benchmark bundle was generated.',
     ),
   );

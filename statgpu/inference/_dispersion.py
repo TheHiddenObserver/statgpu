@@ -53,12 +53,16 @@ def glm_pearson_dispersion(loss, X, y, coef, df_resid):
     mu = loss._mu_from_eta(eta)
 
     # Compute variance function V(mu) per family
+    if name == "inverse_gaussian":
+        # Avoid flooring V(mu) = mu^3 at 1e-10 for valid means mu < 4.64e-4.
+        std_resid = (y_np - mu) / (mu * np.sqrt(mu))
+        pearson = np.sum(std_resid * std_resid)
+        df = max(df_resid, 1)
+        return float(pearson / df)
     if name == "poisson":
         V = np.clip(mu, 1e-10, None)
     elif name == "gamma":
         V = mu ** 2
-    elif name == "inverse_gaussian":
-        V = mu ** 3
     elif name == "negative_binomial":
         alpha = getattr(loss, 'alpha', 1.0)
         V = mu + alpha * (mu ** 2)
