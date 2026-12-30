@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from ._quantile import QuantileLoss, _validate_quantile_xy_shapes
+from ._quantile import (
+    _validate_quantile_xy_shapes as _validate_quantile_xy_shapes,
+)
 
 
 _MARKER = "_statgpu_quantile_irls_weight_validation_contract"
