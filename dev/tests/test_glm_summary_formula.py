@@ -208,3 +208,64 @@ def test_irls_reporting_preserves_ridge_inference_curvature():
     assert model._fit_metadata["ridge_alpha_avg"] == 0.25
     np.testing.assert_array_equal(model._fit_metadata["penalty_curvature_diag"], [0, 0.25])
     assert "Solver: irls" in model.summary()
+
+
+def test_refit_with_inference_disabled_clears_stale_formula_inference_summary():
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("patsy")
+    from statgpu.linear_model import PoissonRegression
+
+    X = np.arange(40, dtype=float).reshape(-1, 1) / 40.0
+    y = np.asarray([0, 1, 1, 2, 1] * 8, dtype=float)
+    model = PoissonRegression(
+        solver="auto", C=0, device="cpu", compute_inference=True
+    ).fit(formula="y ~ original", data=pd.DataFrame({"y": y, "original": X[:, 0]}))
+    assert model._inference_result is not None
+    assert "original" in model.summary()
+
+    model.set_params(compute_inference=False, solver="fista")
+    model.fit(X, y)
+    assert model._inference_result is None
+    assert model._bse is None
+    assert model._zvalues is None
+    assert model._pvalues is None
+    assert model._conf_int is None
+    assert model._fit_metadata["solver_used"] == "fista"
+    summary = model.summary()
+    assert "Solver: fista" in summary
+    assert "original" not in summary
+    assert "inference not computed" in summary
+
+
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+@pytest.mark.parametrize("compute_inference", [False, True])
+def test_gpu_formula_summary_and_resolved_solver(request, device, compute_inference):
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("patsy")
+    if device == "cuda":
+        request.getfixturevalue("cupy_available")
+        expected_backend = "cupy"
+    else:
+        request.getfixturevalue("torch_cuda_available")
+        expected_backend = "torch"
+    from statgpu.linear_model import PoissonRegression
+
+    rng = np.random.default_rng(17)
+    x1 = rng.normal(size=120)
+    x2 = rng.normal(size=120)
+    frame = pd.DataFrame(
+        {"count": rng.poisson(np.exp(0.2 + 0.35 * x1 - 0.15 * x2)), "x1": x1, "x2": x2}
+    )
+    model = PoissonRegression(
+        solver="auto", C=0, device=device, compute_inference=compute_inference
+    ).fit(formula="count ~ x1 + x2", data=frame)
+    assert model._selected_backend_name == expected_backend
+    assert model._fit_metadata["solver_used"] == "irls"
+    summary = model.summary()
+    assert "Solver: irls" in summary
+    if compute_inference:
+        assert model._inference_result.feature_names == ["Intercept", "x1", "x2"]
+        assert "x1" in summary and "x2" in summary
+    else:
+        assert model._inference_result is None
+        assert "inference not computed" in summary

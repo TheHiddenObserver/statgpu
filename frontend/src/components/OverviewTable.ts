@@ -1,3 +1,5 @@
+import { cpuThreadLabel, sourceProvenance } from '../provenance';
+import { timingValue, timingQuality, evidenceLabel, canDisplaySpeedup } from '../timing';
 import type { Run } from '../schema';
 import type { AppState } from '../state';
 import { h } from '../utils/dom';
@@ -36,13 +38,13 @@ interface Column {
 function formatScope(run: Run): string {
   const scope = getPrimaryMetricScope(run);
   const label = getMetricScopeLabel(scope);
-  const timingScope = run.parameters?.timing_scope;
+  const timingScope = run.metrics.operation_timing?.scope ?? run.parameters?.timing_scope;
   if (timingScope == null) return label;
   const detail = String(timingScope).replace(/_/g, ' ');
   return detail.toLowerCase() === label.toLowerCase() ? label : `${label} · ${detail}`;
 }
 
-function buildColumns(): Column[] {
+function buildColumns(runs: Run[]): Column[] {
   return [
     { key: 'model_id', label: 'Model',
       sortValue: r => r.model_id,
@@ -65,24 +67,33 @@ function buildColumns(): Column[] {
       sortValue: r => r.scale.label,
       render: r => r.scale.label },
     { key: 'time_ms', label: 'Time (ms)',
-      sortValue: r => r.metrics.timing?.fit_time_ms ?? null,
+      sortValue: r => timingValue(r),
       render: r => {
-        const t = r.metrics.timing;
-        return t ? formatTime(t.fit_time_ms, t.std_ms) : '-';
+        const value = timingValue(r);
+        return value == null ? '-' : formatTime(value, r.metrics.operation_timing ? undefined : r.metrics.timing?.std_ms);
       }},
     { key: 'speedup', label: 'Speedup',
-      sortValue: r => r.metrics.speedup?.value ?? null,
+      sortValue: r => canDisplaySpeedup(r, runs) ? r.metrics.speedup!.value : null,
       render: r => {
         const s = r.metrics.speedup;
-        return s ? formatSpeedup(s.value) : '-';
+        return s && canDisplaySpeedup(r, runs) ? formatSpeedup(s.value) : '-';
       },
-      style: r => (r.metrics.speedup?.value ?? 0) >= 2
+      style: r => canDisplaySpeedup(r, runs) && (r.metrics.speedup?.value ?? 0) >= 2
         ? 'font-weight:bold; color:#52c41a;' : null },
     { key: 'quality', label: 'Quality',
-      sortValue: r => r.metrics.timing?.quality ?? r.metrics.speedup?.quality ?? '',
+      sortValue: r => timingQuality(r) ?? r.metrics.speedup?.quality ?? '',
       render: r => formatQuality(
-        r.metrics.timing?.quality, r.metrics.speedup?.quality) },
-    { key: 'source', label: 'Source',
+        timingQuality(r), canDisplaySpeedup(r, runs) ? r.metrics.speedup?.quality : undefined) },
+    { key: 'evidence', label: 'Evidence',
+      sortValue: r => r.evidence?.qualification ?? '',
+      render: r => evidenceLabel(r) },
+    { key: 'timing_statistic', label: 'Timing statistic',
+      sortValue: r => r.metrics.operation_timing?.statistic ?? '',
+      render: r => r.metrics.operation_timing?.statistic ?? '-' },
+    { key: 'cpu_threads', label: 'Host CPU limits',
+      sortValue: r => cpuThreadLabel(r),
+      render: r => cpuThreadLabel(r) },
+    { key: 'source', label: 'Source / provenance',
       sortValue: r => r.source.file,
       render: r => r.source.file },
   ];
@@ -131,7 +142,7 @@ export function renderOverviewTable(
     `Showing ${displayCount} of ${filtered.length} runs`);
   container.appendChild(title);
 
-  const columns = buildColumns();
+  const columns = buildColumns(runs);
   const table = h('table');
   const thead = h('thead');
   const headerRow = h('tr');
@@ -174,7 +185,18 @@ export function renderOverviewTable(
     const row = h('tr', { style: 'border-bottom:1px solid #eee;' });
     for (const col of columns) {
       const val = col.render(r);
-      const td = h('td', {}, val);
+      const td = h('td', {}, col.key === 'source' ? '' : val);
+      if (col.key === 'source') {
+        td.classList.add('source-provenance');
+        td.appendChild(h('div', {}, `${r.source.file} · ${r.source.source_id}`));
+        const rawCommit = r.evidence?.source_commit?.trim();
+        td.appendChild(h('div', {}, `Run ${r.run_id} · raw commit ${rawCommit ? rawCommit.slice(0, 12) : 'not recorded'}`));
+        if (r.parameters?.external_adapter) td.appendChild(h('div', {}, `Adapter: ${r.parameters.external_adapter}`));
+        const details = h('details');
+        details.appendChild(h('summary', {}, 'Full source / raw provenance'));
+        for (const [label, value] of sourceProvenance(r)) details.appendChild(h('div', {}, `${label}: ${value}`));
+        td.appendChild(details);
+      }
       const extraStyle = col.style?.(r);
       if (extraStyle) {
         td.style.cssText += `; ${extraStyle}`;

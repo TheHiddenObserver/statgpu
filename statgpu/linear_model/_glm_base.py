@@ -444,7 +444,9 @@ class GeneralizedLinearModel(BaseEstimator):
         lines.append(f"  {self.__class__.__name__} Results")
         lines.append(f"{'='*60}")
         lines.append(f"  Family: {family_name}")
-        solver_used = self._fit_metadata.get("solver_used")
+        solver_used = (getattr(self, "_fit_metadata", None) or {}).get(
+            "solver_used"
+        )
         lines.append(
             f"  Solver: {solver_used or getattr(self, 'solver', 'unknown')}"
         )
@@ -718,6 +720,12 @@ class GeneralizedLinearModel(BaseEstimator):
                 self._fit_metadata["penalty_curvature_diag"] = curv
 
             self._compute_inference()
+        else:
+            self._inference_result = None
+            self._bse = None
+            self._zvalues = None
+            self._pvalues = None
+            self._conf_int = None
 
         self._fitted = True
         self._cleanup_backend_memory(backend_name)

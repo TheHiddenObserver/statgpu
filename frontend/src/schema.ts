@@ -1,4 +1,4 @@
-/** TypeScript types matching benchmark_frontend_schema.json v1.1.0 */
+/** TypeScript types matching benchmark_frontend_schema.json v1.1.0 / v1.2.0 */
 
 export type MetricQuality = 'measured' | 'reported' | 'computed' | 'partial';
 export type MetricScope =
@@ -7,7 +7,8 @@ export type MetricScope =
   | 'cross_validation'
   | 'inference'
   | 'prediction'
-  | 'selection';
+  | 'selection'
+  | 'operation';
 
 export interface BenchmarkData {
   schema_version: string;
@@ -33,6 +34,10 @@ export interface Environment {
   gpu: string;
   cpu: string;
   host?: string;
+  /** Stable UI grouping key for benchmark sessions in the same hardware class. */
+  physical_env_id?: string;
+  /** Session environment IDs represented by this UI-level environment. */
+  member_env_ids?: string[];
 }
 
 export interface Category {
@@ -65,7 +70,7 @@ export interface Comparison {
 
 export interface Run {
   run_id: string;
-  benchmark_session_id?: string;
+  benchmark_session_id?: string | null;
   env_id: string;
   category_ids: string[];
   model_id: string;
@@ -77,8 +82,8 @@ export interface Run {
   comparison_id: string;
   case_id: string;
   method_config_id: string;
-  variant?: string;
-  implementation?: string;
+  variant?: string | null;
+  implementation?: string | null;
   parameters?: Record<string, unknown>;
   replicate?: { n_runs: number; seed_count?: number; n_failed?: number };
   framework: string;
@@ -87,12 +92,14 @@ export interface Run {
   source: Source;
   metrics: Metrics;
   quality?: Quality;
+  evidence?: Evidence;
 }
 
 export interface Scale {
   scale_key: string;
   n_samples: number;
   n_features: number;
+  feature_dimension_kind?: 'measured' | 'not_applicable';
   label: string;
 }
 
@@ -108,6 +115,7 @@ export interface Source {
 
 export interface Metrics {
   timing?: TimingMetric;
+  operation_timing?: OperationTimingMetric;
   speedup?: SpeedupMetric;
   accuracy?: AccuracyMetric;
   inference?: InferenceMetric;
@@ -128,6 +136,36 @@ export interface TimingMetric {
   std_scope?: 'raw_measurements' | 'replicates';
   quality: MetricQuality;
   source_file: string;
+}
+
+/** Explicit non-fit timing; never re-labelled as legacy fit_time_ms. */
+export interface OperationTimingMetric {
+  duration_ms: number;
+  scope: string;
+  statistic: string;
+  unit: 'ms';
+  sample_count?: number;
+  quality: MetricQuality;
+  source_file: string;
+}
+
+/** Qualification is separate from the source's unchanged eligibility claim. */
+export interface Evidence {
+  qualification: 'diagnostic_only' | 'operator_attested' | 'machine_verified';
+  correctness_status: string;
+  validation_status: string;
+  performance_eligible: boolean;
+  canonical_dashboard_ready: boolean;
+  machine_verified_exclusivity: boolean;
+  raw_performance_eligible?: boolean | null;
+  operator_attestation?: unknown;
+  raw_pointer: string;
+  source_commit: string | null;
+  source_fingerprint?: string | null;
+  cpu_threads_requested?: unknown;
+  cpu_threads_observed?: unknown;
+  cpu_threads_observed_torch?: unknown;
+  evidence_errors?: string[];
 }
 
 export interface SpeedupMetric {
@@ -297,14 +335,15 @@ export interface SourceCatalogEntry {
   rule_id: string | null;
 }
 
-/** Audited source inventory v2 */
+/** Audited source inventory v2 (canonical full catalog or diagnostic-only). */
 export interface SourceInventory {
   inventory_version: '2.0';
   catalog_version: string;
-  catalog_digest: string;
-  catalog_policy_digest: string;
-  coverage_matrix_version: string;
-  coverage_matrix_digest: string;
+  /** Present in canonical catalog inventories; omitted in diagnostic-only v2 outputs. */
+  catalog_digest?: string;
+  catalog_policy_digest?: string;
+  coverage_matrix_version?: string;
+  coverage_matrix_digest?: string;
   generation_id: string;
   discovered_json_artifacts: number;
   classified_candidate_sources: number;
@@ -315,8 +354,8 @@ export interface SourceInventory {
   eligible_unregistered_sources: number;
   not_canonical_ready_sources: number;
   historical_or_excluded_sources: number;
-  superseded_or_duplicate_sources: number;
-  unrelated_json_artifacts: number;
+  superseded_or_duplicate_sources?: number;
+  unrelated_json_artifacts?: number;
   unclassified_artifacts: number;
   catalog_entries: SourceCatalogEntry[];
   coverage_status_counts: Record<string, number>;
@@ -330,6 +369,7 @@ export interface FilterContext {
 }
 
 export interface FilterOptions {
+  ignoreCpuThreads?: boolean;
   ignoreScale?: boolean;
   ignoreExternal?: boolean;
   ignoreMetricScope?: boolean;

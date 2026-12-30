@@ -1,8 +1,10 @@
 # StatGPU Documentation
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-26  
 > Switch: [Chinese](../cn/README.md)
+
+Website and online documentation: [statgpu.github.io](https://statgpu.github.io/).
 
 ## Getting Started
 
@@ -23,7 +25,7 @@
 Use the [family chooser](models/README.md) to match a method to your question.
 Each family entry leads to its tutorials and complete API reference.
 
-- Response models: [regression](models/regression/README.md) for response types and penalties; [survival](models/coxph.md) for time-to-event data
+- Response models: [regression](models/regression/README.md) for response types and penalties; [survival](models/survival/README.md) for time-to-event data
 - Statistical questions: [testing](models/testing/README.md) for group comparisons and multiple tests; [covariance](models/covariance/README.md) for joint variation and precision matrices
 - Flexible fitting and selection: [nonparametric methods](models/nonparametric/README.md) for densities, curves, and kernel features; [feature selection](models/feature-selection/README.md) for stepwise and knockoff methods
 - Data structure: [panel data](panel/README.md) for entity/time observations; [unsupervised learning](unsupervised/README.md) for structure without a response
@@ -36,11 +38,13 @@ Each family entry leads to its tutorials and complete API reference.
 - [How statgpu Cross-Validation Works](guides/cross-validation-design.md) — public CV execution model, acceleration concepts, and statistical invariants
 - [CoxPHCV Experimental Screening Safety](guides/cox-cv-staged-safety.md) — user-visible behavior of experimental screening controls
 - [Solver × Penalty Matrix](guides/solver-penalty-matrix.md) — loss × penalty × solver compatibility
+- [When to use a GPU](guides/when-to-use-gpu.md) — visual guide to parallel matrix work, transfer costs, and CPU/GPU trade-offs
 - [Device and GPU Memory](guides/device-and-memory.md) — device selection, memory cleanup
 - [PyTorch Backend](guides/pytorch-backend.md) — PyTorch execution, inference boundaries, and troubleshooting
 - [Distribution API](guides/distribution-api.md) — statistical distribution functions
 - [Regression Diagnostics](guides/regression-diagnostics.md) — residuals, leverage, Cook’s distance, and VIF
 - [Inference Modes](guides/inference-modes.md) — choosing and interpreting coefficient-inference methods
+- [Native KDE bootstrap](guides/native-kde-bootstrap.md) — pointwise density intervals, backend selection, bandwidths, and interpretation
 - [Multiple Testing overview](models/testing/multiple-testing.md) — choose a family, error criterion, or global test
 - [P-value adjustment and combination API](guides/multiple-testing-combine-pvalues.md) — complete signatures, shapes, and numerical limits
 - [Benchmarks](guides/benchmarks.md) — benchmark methodology and comparison notes
@@ -71,3 +75,4 @@ Each family entry leads to its tutorials and complete API reference.
 - [Loss × Penalty × Solver Framework](guides/loss-penalty-solver-framework.md) — component composition and dispatch
 - [L-BFGS Float32 Numerical Behavior](guides/lbfgs-float32-precision-contract.md) — interpreting native float32 backend differences
 - [Changelog](changelog.md) — version history
+- [Acknowledgements](acknowledgements.md) — contributors and compute/API supporters

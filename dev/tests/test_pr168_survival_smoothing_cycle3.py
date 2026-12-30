@@ -61,7 +61,27 @@ def test_linked_kernel_docs_state_objective_and_current_boundaries(lang):
     assert r"\alpha\lVert c\rVert_2^2" not in ridge
     assert "sample_weight" in ridge
     assert "mean_mse" in cv and "best_score_" in cv
-    assert "NumPy SVD" in nystroem
+    # Decomposition is native; the seeded indices and public reporting arrays
+    # remain host boundaries rather than evidence of CPU numerical fallback.
+    contracts = {
+        "en": (
+            "selected-backend SVD",
+            "landmark kernel and SVD on the selected backend",
+            "seeded landmark-index selection remains on the host",
+            "Public fitted arrays remain NumPy reporting/storage boundaries",
+        ),
+        "cn": (
+            "所选后端 SVD",
+            "节点核与 SVD 使用所选后端",
+            "带种子的节点索引抽样仍在主机进行",
+            "公开拟合数组仍为 NumPy 报告／存储边界",
+        ),
+    }
+    for phrase in contracts[lang]:
+        assert phrase in nystroem, phrase
+    assert "NumPy SVD" not in nystroem
+    assert r"K_{mm}=U\Sigma V^\top" in nystroem
+    assert r"\max(\sigma_j,10^{-12})" in nystroem
     assert r"Z=K_{nm}V\Lambda^{-1/2}V^\top" in nystroem
 
 
@@ -99,11 +119,17 @@ def test_linked_spline_docs_disclose_boundary_and_inference_limits(lang):
     assert "n_jobs" in text
     assert "NumPy" in text
     if lang == "en":
-        assert "Do not rely on this function for periodic continuity" in text
+        assert "Published 0.3.0" in text
+        assert "Do not rely on that version for periodic continuity" in text
+        assert "Analytic one-sided" in text
+        assert "n_knots + 1" in text
         assert "does not provide coefficient inference or confidence bands" in text
         assert "inferred from `x` if `None`" not in text
     else:
-        assert "需要周期连续性时，请勿依赖此函数" in text
+        assert "已发布的 0.3.0" in text
+        assert "需要周期连续性时，请勿依赖该版本" in text
+        assert "解析的单侧" in text
+        assert "n_knots + 1" in text
         assert "不提供系数推断或置信带" in text
         assert "从 `x` 推断" not in text
 
@@ -184,7 +210,6 @@ def test_kernel_ridge_cv_should_not_select_nan_candidate():
     assert np.isfinite(model.best_score_)
 
 
-@pytest.mark.xfail(strict=True, raises=_NonperiodicCyclicBasis, reason="Cyclic projection does not enforce true one-sided boundary derivatives")
 def test_cyclic_basis_should_satisfy_analytic_periodicity():
     x = np.linspace(0.0, 1.0, 500)
     knots = np.linspace(0.1, 0.9, 10)
