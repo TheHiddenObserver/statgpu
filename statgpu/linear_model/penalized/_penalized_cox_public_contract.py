@@ -7,10 +7,10 @@ either owner.
 
 from __future__ import annotations
 
-from ._penalized_cox_cv import (
-    _validate_alpha_grid as _validate_alpha_grid_strict,
-    _validate_alpha_grid_unchecked as _ORIGINAL_VALIDATE_ALPHA_GRID,
-)
+from . import _penalized_cox_cv as _cv_module
+
+_validate_alpha_grid_strict = _cv_module._validate_alpha_grid
+_ORIGINAL_VALIDATE_ALPHA_GRID = _cv_module._validate_alpha_grid_unchecked
 
 
 __all__ = ["_validate_alpha_grid_strict"]

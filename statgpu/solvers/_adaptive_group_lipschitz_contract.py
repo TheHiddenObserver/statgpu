@@ -5,6 +5,6 @@ Retain the old module-level callable for imports and serialized global paths,
 without rebinding helpers already imported by FISTA consumers.
 """
 
-from ._utils import (
-    _smooth_penalty_lipschitz as _smooth_penalty_lipschitz_with_adaptive_group,
-)
+from . import _utils
+
+_smooth_penalty_lipschitz_with_adaptive_group = _utils._smooth_penalty_lipschitz
