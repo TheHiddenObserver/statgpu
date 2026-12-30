@@ -351,7 +351,7 @@
       "historical_v2_invocation_validation": "CLIverified; worker actual74CPUcases72pass2referencefail; failures not suppressed; independent review required before performance claims",
       "physical_repair_note": "dev/plans/glm_benchmark_native_params_repair.md",
       "source_dependencies_sha256": {
-        "statgpu/solvers/_fista.py": "da288571aa430d93c1926b031cb790b3d05e7f1d08e98396c2260734415d6bf2"
+        "statgpu/solvers/_fista.py": "c1bdade024917a5ead472c6734e0c8d8cd763dc6ce230ef2f346d9a815818c5e"
       }
     },
     {
@@ -983,7 +983,7 @@
       "source_dependencies_sha256": {
         "dev/benchmarks/benchmark_cv_models.py": "474bf48dc0c002c803d20a8f27d505d112150ce6fabb3ea3a005c8d7190a8126",
         "statgpu/linear_model/penalized/_penalized_cv.py": "f193b0a884831087693f49deb4e1dae64d52318687a8537b56f61645f26b3689",
-        "statgpu/solvers/_fista.py": "da288571aa430d93c1926b031cb790b3d05e7f1d08e98396c2260734415d6bf2"
+        "statgpu/solvers/_fista.py": "c1bdade024917a5ead472c6734e0c8d8cd763dc6ce230ef2f346d9a815818c5e"
       }
     }
   ],

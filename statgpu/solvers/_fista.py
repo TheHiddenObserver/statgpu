@@ -296,6 +296,7 @@ def fista_solver(
         _is_gpu
         and _loss_name_lower == "quantile"
         and not _non_smooth
+        and not _is_smooth_objective
     )
     _quantile_gpu_l2_alpha = 0.0
     _quantile_gpu_l2_width = n_features
@@ -673,8 +674,10 @@ def fista_solver(
             # Quadratic backtracking convergence on every backend. Smooth
             # GPU penalties do not enter the async or non-quadratic blocks;
             # without this check even a stationary solution exhausts max_iter.
-            # Keep CPU coefficient-change/objective-stability semantics and
-            # evaluate only the accepted (possibly weighted) trial.
+            # Smooth quadratic objectives require both coefficient-change and
+            # proximal-gradient stationarity; non-smooth quadratic objectives
+            # retain the objective-stability fallback. Evaluate only the
+            # accepted (possibly weighted) trial.
             if _is_quadratic:
                 if _accepted_quadratic_check is not None:
                     _obj_val_f, _conv_f, _diff_sq_f = _accepted_quadratic_check
