@@ -94,6 +94,8 @@ def _is_valid_object_weight_elem(elem) -> bool:
 def _is_invalid_weight_dtype(value) -> bool:
     if isinstance(value, _INVALID_WEIGHT_SCALAR_TYPES):
         return True
+    if isinstance(value, np.ma.MaskedArray) and np.ma.is_masked(value):
+        return True
     dtype = getattr(value, "dtype", None)
     if dtype is not None:
         dtype_str = str(dtype).lower()

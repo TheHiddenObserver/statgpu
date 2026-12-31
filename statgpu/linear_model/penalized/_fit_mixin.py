@@ -504,6 +504,11 @@ class _PenalizedFitMixin:
         _raw_lipschitz = getattr(self, "lipschitz_L", getattr(self, "_lipschitz_L", None))
         if _raw_lipschitz is not None:
             _validate_admm_rho(_raw_lipschitz, name="lipschitz_L")
+        if hasattr(self, "admm_rho") or hasattr(self, "_admm_rho"):
+            _validate_admm_rho(
+                getattr(self, "admm_rho", getattr(self, "_admm_rho", 1.0)),
+                name="admm_rho",
+            )
 
         _raw_stopping = getattr(self, "stopping", getattr(self, "_stopping", "coef_delta"))
         _stopping_req = str(_raw_stopping).strip().lower()

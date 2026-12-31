@@ -588,7 +588,10 @@ class PenalizedGeneralizedLinearModel(
         )
         raw_solver = getattr(self, "solver", self._solver)
         solver_name = str(raw_solver).strip().lower()
-        if solver_name not in _valid_solvers:
+        if solver_name not in _valid_solvers and not (
+            str(self.loss).strip().lower() == "quantile"
+            and solver_name == "proximal_irls_cd"
+        ):
             raise ValueError(
                 f"Unsupported solver {raw_solver!r}; expected one of {_valid_solvers}."
             )

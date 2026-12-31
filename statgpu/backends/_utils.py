@@ -128,7 +128,7 @@ def _cupy_asarray_on_device(value, target_device: int, dtype=None):
 def _is_cupy_like(value: Any) -> bool:
     """Return True if *value* exposes a CuPy-style 0-arg ``.get()`` method."""
     return (
-        hasattr(value, "get")
+        callable(getattr(value, "get", None))
         and not _is_pandas_object(value)
         and not isinstance(value, Mapping)
     )
@@ -158,6 +158,8 @@ def _coerce_real_scalar(
     arrays, and non-numeric 0-d arrays/tensors with ``ValueError``.
     """
     if isinstance(value, _REJECTED_SCALAR_TYPES):
+        raise ValueError(error_message)
+    if isinstance(value, np.ma.MaskedArray) and np.ma.is_masked(value):
         raise ValueError(error_message)
     ndim = getattr(value, "ndim", None)
     if ndim is not None:

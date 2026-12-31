@@ -52,7 +52,9 @@ class PenalizedPoissonRegression(PenalizedGeneralizedLinearModel):
     hac_maxlags : int or None, default=None
         HAC lag control only on paths supporting HAC.
     stopping : str, default='coef_delta'
-        Stored convergence request; direct sparse Gaussian fits currently ignore the kkt choice.
+        Convergence stopping rule. Non-Gaussian penalized Poisson fits support
+        ``'coef_delta'`` only and raise ``ValueError`` for unsupported values
+        such as ``'kkt'``.
     lla : bool, default=True
         Enable local linear approximation for supported nonconvex penalties.
     max_lla_iters : int, default=50

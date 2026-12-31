@@ -528,6 +528,16 @@ class LassoCV(CVEstimatorBase):
         if _raw_lipschitz is not None:
             _validate_admm_rho(_raw_lipschitz, name="lipschitz_L")
         device_name = self._get_compute_device().value
+        if (
+            _final_solver == "coordinate_descent"
+            and self._device != Device.AUTO
+            and device_name != "cpu"
+        ):
+            raise ValueError(
+                f"solver='coordinate_descent' is CPU-only and not supported on "
+                f"explicit device='{device_name}'; use solver='fista', 'fista_bb', "
+                f"'admm', or 'auto'."
+            )
         effective_cv_solver = self._resolve_cv_solver(device_name)
         X_cv, y_cv, sample_weight_cv = self._prepare_cv_inputs_for_resolved_device(
             X,

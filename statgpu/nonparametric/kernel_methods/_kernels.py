@@ -18,7 +18,7 @@ import inspect
 import numpy as np
 
 from statgpu.backends import _to_float_scalar, xp_maximum, xp_ones
-from statgpu.backends._utils import _coerce_real_scalar
+from statgpu.backends._utils import _coerce_real_scalar, _is_pandas_object
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +345,49 @@ def _is_invalid_chi2_input_dtype(arr) -> bool:
     return False
 
 
+def _coerce_chi2_numpy_input(arr):
+    """Validate masked/pandas inputs before NumPy array conversion."""
+    if isinstance(arr, np.ma.MaskedArray) and np.ma.is_masked(arr):
+        raise ValueError(
+            "chi2_kernel requires finite real non-negative input features"
+        )
+    if _is_pandas_object(arr) and hasattr(arr, "to_numpy"):
+        dtypes = getattr(arr, "dtypes", None)
+        col_dtypes = []
+        if dtypes is not None:
+            try:
+                col_dtypes = list(dtypes)
+            except TypeError:
+                col_dtypes = [dtypes]
+            for col_dt in col_dtypes:
+                dt_str = str(col_dt).lower()
+                kind = getattr(col_dt, "kind", None)
+                if (
+                    dt_str == "category"
+                    or (kind is not None and kind not in ("i", "u", "f"))
+                    or "bool" in dt_str
+                    or "complex" in dt_str
+                    or "string" in dt_str
+                ):
+                    raise ValueError(
+                        "chi2_kernel requires finite real non-negative input features"
+                    )
+        has_extension_dtype = any(not isinstance(dt, np.dtype) for dt in col_dtypes)
+        try:
+            if has_extension_dtype:
+                all_f32 = bool(col_dtypes) and all(
+                    str(dt).lower() == "float32" for dt in col_dtypes
+                )
+                target_dtype = np.float32 if all_f32 else np.float64
+                return arr.to_numpy(dtype=target_dtype, na_value=np.nan)
+            return arr.to_numpy()
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "chi2_kernel requires finite real non-negative input features"
+            ) from exc
+    return np.asarray(arr)
+
+
 def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
     r"""Chi-squared kernel.
 
@@ -384,8 +427,8 @@ def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
         raise ValueError("gamma must be finite and non-negative")
 
     if xp is np:
-        X = np.asarray(X)
-        Y = X if Y is None else np.asarray(Y)
+        X = _coerce_chi2_numpy_input(X)
+        Y = X if Y is None else _coerce_chi2_numpy_input(Y)
     elif Y is None:
         Y = X
 

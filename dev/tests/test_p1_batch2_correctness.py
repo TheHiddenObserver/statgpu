@@ -97,6 +97,8 @@ _INVALID_UNIT_INTERVAL = [
     pytest.param(_ZeroDimItemWrapper(bytearray(b"0.5")), id="0d-bytearray-item"),
     pytest.param(_ZeroDimItemWrapper(memoryview(b"0.5")), id="0d-memoryview-item"),
     pytest.param(10**400, id="huge-int-overflow"),
+    pytest.param(np.ma.masked, id="np-ma-masked"),
+    pytest.param(np.ma.masked_array(0.5, mask=True), id="np-ma-0d-masked"),
     pytest.param(0.5 + 0j, id="complex"),
     pytest.param(None, id="none"),
 ]
@@ -599,6 +601,8 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         (False, 1.0, 1.0, 1.0),
         [np.array(True), 1.0, 1.0, 1.0],
         [np.array("1.0"), 1.0, 1.0, 1.0],
+        np.ma.masked_array([1.0, 2.0, 3.0, 4.0], mask=[False, True, False, False]),
+        [np.ma.masked, 1.0, 1.0, 1.0],
         np.ones((4, 1)),
         np.ones(3),
         np.array([1.0, np.nan, 1.0, 1.0]),
@@ -728,13 +732,27 @@ def test_issue217_kernel_ridge_pandas_series_sample_weight():
                 X, y, sample_weight=bad_s
             )
 
-    # Boolean alpha / alphas must raise ValueError cleanly
-    for bad_alpha in (True, False, np.bool_(True), "1.0", np.array(True)):
+    # Boolean and masked alpha / alphas must raise ValueError cleanly
+    for bad_alpha in (True, False, np.bool_(True), "1.0", np.array(True), np.ma.masked, np.ma.masked_array(0.5, mask=True)):
         with pytest.raises(ValueError, match="alpha"):
             KernelRidge(alpha=bad_alpha, device="cpu").fit(X, y)
-    for bad_alphas in ([True, 1.0], np.array([True, False]), True, ["0.1", "1.0"]):
+    for bad_alphas in (
+        [True, 1.0],
+        np.array([True, False]),
+        True,
+        ["0.1", "1.0"],
+        np.ma.masked_array([0.1, 1.0], mask=[False, True]),
+    ):
         with pytest.raises(ValueError, match="alphas"):
             KernelRidgeCV(alphas=bad_alphas, cv=2, device="cpu").fit(X, y)
+
+    # Non-callable .get attribute must not be treated as CuPy array
+    from types import SimpleNamespace
+    from statgpu.backends._utils import _is_cupy_like
+
+    non_cupy = SimpleNamespace(get=42)
+    assert _is_cupy_like(non_cupy) is False
+    assert _to_numpy(non_cupy).item() is non_cupy
 
     # pandas DataFrame / Series inputs must never mis-dispatch to NDFrame.get()
     est = KernelRidge(alpha=0.5, gamma=0.5, device="cpu").fit(
@@ -1081,6 +1099,37 @@ def test_issue219_chi2_gamma_zero_edge_cases():
     kr_big = KernelRidge(alpha=1.0, kernel="chi2", gamma=0.0, device="cpu").fit(X_big, y_big)
     assert np.isfinite(kr_big.dual_coef_).all()
 
+    # Masked inputs and masked gamma must be rejected; unmasked MaskedArray is accepted
+    X_ok = np.array([[0.2, 0.5], [1.0, 2.0]])
+    X_masked = np.ma.masked_array(X_ok, mask=[[True, False], [False, False]])
+    for g in (0.0, 1.0):
+        with pytest.raises(ValueError):
+            chi2_kernel(X_masked, gamma=g, xp=np)
+        with pytest.raises(ValueError):
+            chi2_kernel(X_ok, X_masked, gamma=g, xp=np)
+    for bad_g in (np.ma.masked, np.ma.masked_array(0.5, mask=True)):
+        with pytest.raises(ValueError, match="gamma"):
+            chi2_kernel(X_ok, gamma=bad_g, xp=np)
+    X_unmasked = np.ma.masked_array(X_ok, mask=False)
+    assert_allclose(chi2_kernel(X_unmasked, gamma=1.0, xp=np), chi2_kernel(X_ok, gamma=1.0, xp=np))
+
+    # Clean pandas nullable numeric DataFrames (Float64/Float32/Int64) succeed; NA/bool/string/category fail
+    pd = pytest.importorskip("pandas")
+    df_f64 = pd.DataFrame({"a": pd.Series([0.2, 1.0], dtype="Float64"), "b": pd.Series([0.5, 2.0], dtype="Float64")})
+    df_i64 = pd.DataFrame({"a": pd.Series([1, 2], dtype="Int64"), "b": pd.Series([3, 4], dtype="Int64")})
+    df_f32 = pd.DataFrame({"a": pd.Series([0.2, 1.0], dtype="Float32"), "b": pd.Series([0.5, 2.0], dtype="Float32")})
+    assert_allclose(chi2_kernel(df_f64, gamma=1.0, xp=np), chi2_kernel(X_ok, gamma=1.0, xp=np))
+    assert_allclose(chi2_kernel(df_i64, gamma=1.0, xp=np), chi2_kernel(np.array([[1.0, 3.0], [2.0, 4.0]]), gamma=1.0, xp=np))
+    assert chi2_kernel(df_f32, gamma=0.0, xp=np).dtype == np.float32
+    for bad_df in (
+        pd.DataFrame({"a": pd.Series([0.2, pd.NA], dtype="Float64"), "b": [0.5, 2.0]}),
+        pd.DataFrame({"a": pd.Series([True, False], dtype="boolean"), "b": [0.5, 2.0]}),
+        pd.DataFrame({"a": pd.Series(["1.0", "2.0"], dtype="string"), "b": [0.5, 2.0]}),
+        pd.DataFrame({"a": pd.Series([1.0, 2.0], dtype="category"), "b": [0.5, 2.0]}),
+    ):
+        with pytest.raises(ValueError):
+            chi2_kernel(bad_df, gamma=1.0, xp=np)
+
 
 def test_issue219_chi2_gamma_zero_torch_cpu():
     torch = pytest.importorskip("torch")
@@ -1330,7 +1379,24 @@ def test_issue233_lassocv_rejects_invalid_max_iter_and_lipschitz_before_cv(monke
     for bad_solver in ("bogus", "exact", "newton"):
         with pytest.raises(ValueError, match="solver"):
             LassoCV(alphas=[0.1, 0.2], cv=2, solver=bad_solver, stopping="coef_delta", device="cpu", compute_inference=False).fit(X, y)
+
+    # Explicit GPU LassoCV with CPU-only solver='coordinate_descent' fails before CV sweep
+    from statgpu._config import Device
+    lcv_gpu_cd = LassoCV(
+        alphas=[0.1, 0.2], cv=2, solver="coordinate_descent", cv_solver="fista",
+        device="cuda", compute_inference=False,
+    )
+    monkeypatch.setattr(lcv_gpu_cd, "_get_compute_device", lambda: Device.CUDA)
+    with pytest.raises(ValueError, match="coordinate_descent"):
+        lcv_gpu_cd.fit(X, y)
     assert cv_calls == []
+
+    # Non-Gaussian penalized docstrings reflect stopping='coef_delta' only
+    from statgpu import PenalizedPoissonRegression
+    for cls in (PenalizedLogisticRegression, PenalizedPoissonRegression):
+        doc = cls.__doc__ or ""
+        assert "ignore the kkt choice" not in doc
+        assert "'coef_delta'" in doc
 
     # Direct Lasso must also reject unrecognized solver strings instead of falling into CD
     with pytest.raises(ValueError, match="solver"):
@@ -1339,6 +1405,12 @@ def test_issue233_lassocv_rejects_invalid_max_iter_and_lipschitz_before_cv(monke
     m_mut.solver = "bogus"
     with pytest.raises(ValueError, match="solver"):
         m_mut.fit(X, y)
+
+    # Direct-attribute mutation of admm_rho on non-ADMM Lasso is rejected upfront
+    m_rho_mut = Lasso(alpha=0.1, solver="fista", admm_rho=1.0, device="cpu", compute_inference=False)
+    m_rho_mut.admm_rho = -5.0
+    with pytest.raises(ValueError, match="admm_rho"):
+        m_rho_mut.fit(X, y)
 
 
 @pytest.mark.gpu
@@ -1406,6 +1478,8 @@ def test_issue233_gpu_fista_kkt_stopping(device):
         _ZeroDimItemWrapper(bytearray(b"1.0")),
         _ZeroDimItemWrapper(memoryview(b"1.0")),
         10**400,
+        np.ma.masked,
+        np.ma.masked_array(1.0, mask=True),
         1.0 + 0j,
     ],
 )
