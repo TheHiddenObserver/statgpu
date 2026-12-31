@@ -705,8 +705,9 @@ class _PenalizedFitMixin:
 
     def _select_solver(self, loss, backend_name=None, X=None):
         """Auto-select solver based on loss, penalty, and backend."""
-        if self._solver != "auto":
-            return self._solver
+        solver_req = str(getattr(self, "solver", self._solver)).strip().lower()
+        if solver_req != "auto":
+            return solver_req
         return _preferred_penalized_glm_solver(
             getattr(loss, "name", self.loss),
             getattr(self._penalty, "name", self.penalty),
@@ -1125,7 +1126,7 @@ class _PenalizedFitMixin:
                         _converged = True
                         break
 
-            else:
+            elif solver_name == "coordinate_descent":
                 # Coordinate descent (for L1-type penalties)
                 X_sq_norms = np.diag(XtX)
                 if hasattr(self, '_init_coef') and self._init_coef is not None:
@@ -1271,6 +1272,8 @@ class _PenalizedFitMixin:
                     elif np.sum(np.abs(coef - coef_old)) < self._tol:
                         _converged = True
                         break
+            else:
+                raise ValueError(f"Unsupported solver: {solver_name}")
 
         if pen.name in ("l1", "elasticnet", "en"):
             self.converged_ = bool(_converged)

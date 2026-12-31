@@ -485,6 +485,18 @@ class LassoCV(CVEstimatorBase):
             )
         _raw_solver = getattr(self, "solver", getattr(self, "_solver", "fista"))
         _final_solver = str(_raw_solver).strip().lower()
+        _allowed_final_solvers = (
+            "auto",
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+            "admm",
+        )
+        if _final_solver not in _allowed_final_solvers:
+            raise ValueError(
+                f"Unsupported LassoCV final solver {_raw_solver!r}; "
+                f"expected one of {_allowed_final_solvers}."
+            )
         if _stop == "kkt" and _final_solver not in (
             "auto",
             "fista",

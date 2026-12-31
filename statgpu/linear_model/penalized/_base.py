@@ -575,10 +575,26 @@ class PenalizedGeneralizedLinearModel(
 
     def _validate_solver_penalty(self):
         """Validate solver/penalty combinations before backend dispatch."""
-        solver_name = self._solver
+        _valid_solvers = (
+            "auto",
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+            "admm",
+            "exact",
+            "irls",
+            "newton",
+            "lbfgs",
+        )
+        raw_solver = getattr(self, "solver", self._solver)
+        solver_name = str(raw_solver).strip().lower()
+        if solver_name not in _valid_solvers:
+            raise ValueError(
+                f"Unsupported solver {raw_solver!r}; expected one of {_valid_solvers}."
+            )
         penalty_name = str(getattr(self._penalty, "name", self.penalty)).lower()
         non_smooth = _NONSMOOTH_PENALTIES
-        if self._solver == "exact":
+        if solver_name == "exact":
             if self.loss != "squared_error" or penalty_name != "l2":
                 raise ValueError(
                     "solver='exact' is only supported for squared-error L2/Ridge models."

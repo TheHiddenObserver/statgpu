@@ -18,6 +18,7 @@ from statgpu.nonparametric.kernel_methods._krr import (
     _align_to_reference_device,
     _collect_kernel_params,
     _device_context,
+    _is_invalid_weight_dtype,
     _validate_sample_weight,
 )
 
@@ -263,7 +264,16 @@ class KernelRidgeCV(BaseEstimator):
                     eigvals = xp.linalg.eigvalsh(K_all_w)
                 alphas_np = self._generate_alpha_grid(eigvals)
             else:
-                alphas_np = np.asarray(alphas_np, dtype=np.float64).ravel()
+                if _is_invalid_weight_dtype(alphas_np):
+                    raise ValueError(
+                        "alphas must be a non-empty finite non-negative array"
+                    )
+                try:
+                    alphas_np = np.asarray(_to_numpy(alphas_np), dtype=np.float64).ravel()
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        "alphas must be a non-empty finite non-negative array"
+                    ) from exc
             if alphas_np.size == 0 or not np.all(np.isfinite(alphas_np)) or np.any(alphas_np < 0):
                 raise ValueError("alphas must be a non-empty finite non-negative array")
             n_alphas = alphas_np.shape[0]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 __all__ = ["xp_zeros", "xp_eye", "xp_full", "xp_astype", "xp_asarray", "xp_empty", "torch_compile_supported"]
 
+from collections.abc import Mapping
 from typing import Any, Optional
 
 import numpy as np
@@ -124,12 +125,71 @@ def _cupy_asarray_on_device(value, target_device: int, dtype=None):
         return cp.asarray(value, dtype=dtype)
 
 
+def _is_cupy_like(value: Any) -> bool:
+    """Return True if *value* exposes a CuPy-style 0-arg ``.get()`` method."""
+    return (
+        hasattr(value, "get")
+        and not _is_pandas_object(value)
+        and not isinstance(value, Mapping)
+    )
+
+
+_REJECTED_SCALAR_TYPES = (
+    bool,
+    np.bool_,
+    str,
+    bytes,
+    bytearray,
+    memoryview,
+    complex,
+    np.complexfloating,
+)
+
+
+def _coerce_real_scalar(
+    value: Any,
+    error_message: str,
+    *,
+    scalar_error_message: Optional[str] = None,
+) -> float:
+    """Coerce a real scalar (or 0-d numeric array/tensor) to Python ``float``.
+
+    Rejects booleans, strings, bytes-like objects, complex numbers, non-0d
+    arrays, and non-numeric 0-d arrays/tensors with ``ValueError``.
+    """
+    if isinstance(value, _REJECTED_SCALAR_TYPES):
+        raise ValueError(error_message)
+    ndim = getattr(value, "ndim", None)
+    if ndim is not None:
+        if ndim != 0:
+            raise ValueError(scalar_error_message or error_message)
+        dtype = getattr(value, "dtype", None)
+        kind = getattr(dtype, "kind", None)
+        if kind is not None:
+            if kind not in ("i", "u", "f"):
+                raise ValueError(error_message)
+        elif dtype is not None:
+            dtype_str = str(dtype).lower()
+            if "bool" in dtype_str or "complex" in dtype_str:
+                raise ValueError(error_message)
+        try:
+            value = value.item()
+        except Exception as exc:
+            raise ValueError(error_message) from exc
+        if isinstance(value, _REJECTED_SCALAR_TYPES):
+            raise ValueError(error_message)
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(error_message) from exc
+
+
 def _to_numpy(x):
     """Convert *x* to a ``numpy.ndarray``.
 
     Handles CuPy arrays (``.get()``) and PyTorch tensors (``.cpu().numpy()``).
     """
-    if hasattr(x, "get"):
+    if _is_cupy_like(x):
         return x.get()
     if hasattr(x, "cpu") and hasattr(x, "numpy"):
         return x.detach().cpu().numpy() if hasattr(x, 'detach') else x.cpu().numpy()

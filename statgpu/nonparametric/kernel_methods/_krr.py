@@ -21,6 +21,7 @@ from statgpu.backends import (
     xp_zeros,
 )
 from statgpu.backends._utils import (
+    _coerce_real_scalar,
     _cupy_asarray_on_device,
     _cupy_dev,
     _is_pandas_object,
@@ -354,8 +355,10 @@ class KernelRidge(BaseEstimator):
         self : KernelRidge
             Fitted estimator.
         """
-        alpha = float(self.alpha)
-        if not np.isfinite(alpha) or alpha < 0:
+        alpha = _coerce_real_scalar(
+            self.alpha, "alpha must be finite and non-negative"
+        )
+        if not np.isfinite(alpha) or alpha < 0.0:
             raise ValueError("alpha must be finite and non-negative")
 
         backend = self._get_backend()

@@ -7,7 +7,6 @@ from __future__ import annotations
 __all__ = ["BaseEstimator"]
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
 from typing import Optional, Union, Any
 import copy
 import functools
@@ -24,7 +23,7 @@ from statgpu.backends import (
     _numpy_to_torch_tensor,
     _move_torch_tensor,
 )
-from statgpu.backends._utils import _is_pandas_object
+from statgpu.backends._utils import _is_cupy_like
 
 
 class BaseEstimator(ABC):
@@ -529,7 +528,7 @@ class BaseEstimator(ABC):
         elif backend == "cupy":
             return self._to_cupy(X)
         elif backend == "numpy":
-            if hasattr(X, "get") and not _is_pandas_object(X) and not isinstance(X, Mapping):
+            if _is_cupy_like(X):
                 return X.get()
             # Handle torch tensors that may be on CUDA — must move to CPU first
             if hasattr(X, 'cpu') and hasattr(X, 'numpy'):
@@ -551,7 +550,7 @@ class BaseEstimator(ABC):
                 pass
 
         # Convert to numpy first for CPU paths or for non-CuPy inputs.
-        if hasattr(X, "get") and not _is_pandas_object(X) and not isinstance(X, Mapping):  # CuPy-like array
+        if _is_cupy_like(X):  # CuPy-like array
             X_np = X.get()
         elif hasattr(X, "cpu"):  # PyTorch tensor
             X_cpu = X.detach().cpu() if hasattr(X, "detach") else X.cpu()
@@ -584,7 +583,7 @@ class BaseEstimator(ABC):
         if isinstance(X, torch.Tensor):
             return _move_torch_tensor(X, device=device) if device else X
 
-        if hasattr(X, "get"):  # CuPy
+        if _is_cupy_like(X):  # CuPy
             tensor = _cupy_to_torch_dlpack(X, device=device)
             if tensor is not None:
                 return tensor
@@ -619,7 +618,7 @@ class BaseEstimator(ABC):
             if arr is not None:
                 return arr
             X_np = X.detach().cpu().numpy()
-        elif hasattr(X, "get"):  # CuPy (shouldn't happen, but handle it)
+        elif _is_cupy_like(X):  # CuPy (shouldn't happen, but handle it)
             X_np = X.get()
         else:
             X_np = np.asarray(X)
@@ -628,7 +627,7 @@ class BaseEstimator(ABC):
     
     def _to_numpy(self, X) -> np.ndarray:
         """Convert array back to numpy."""
-        if hasattr(X, 'get'):  # CuPy
+        if _is_cupy_like(X):  # CuPy
             return X.get()
         elif hasattr(X, 'cpu'):  # PyTorch
             return X.detach().cpu().numpy()

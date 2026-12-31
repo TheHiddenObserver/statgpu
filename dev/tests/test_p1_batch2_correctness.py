@@ -728,6 +728,37 @@ def test_issue217_kernel_ridge_pandas_series_sample_weight():
                 X, y, sample_weight=bad_s
             )
 
+    # Boolean alpha / alphas must raise ValueError cleanly
+    for bad_alpha in (True, False, np.bool_(True), "1.0", np.array(True)):
+        with pytest.raises(ValueError, match="alpha"):
+            KernelRidge(alpha=bad_alpha, device="cpu").fit(X, y)
+    for bad_alphas in ([True, 1.0], np.array([True, False]), True, ["0.1", "1.0"]):
+        with pytest.raises(ValueError, match="alphas"):
+            KernelRidgeCV(alphas=bad_alphas, cv=2, device="cpu").fit(X, y)
+
+    # pandas DataFrame / Series inputs must never mis-dispatch to NDFrame.get()
+    est = KernelRidge(alpha=0.5, gamma=0.5, device="cpu").fit(
+        pd.DataFrame(X), pd.Series(y), sample_weight=pd.Series(w_np)
+    )
+    assert_allclose(est.dual_coef_, ref_kr.dual_coef_, rtol=1e-11, atol=1e-12)
+    assert_allclose(est._to_numpy(pd.Series(w_np)), w_np, rtol=0, atol=0)
+    out_m = est.adjust_pvalues(pd.Series([0.01, 0.2]), backend="numpy")
+    rej_f, adj_f = adjust_pvalues(pd.Series([0.01, 0.2]), backend="auto")
+    assert_allclose(out_m["pvalues_adjusted"], adj_f, rtol=0, atol=0)
+    assert np.array_equal(out_m["reject"], rej_f)
+
+
+def test_issue217_pandas_to_torch_cpu():
+    torch = pytest.importorskip("torch")
+    pd = pytest.importorskip("pandas")
+    est = KernelRidge(device="cpu")
+    df = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 4.0]})
+    s = pd.Series([0.5, 1.5])
+    t_df = est._to_torch(df, device="cpu")
+    t_s = est._to_torch(s, device="cpu")
+    assert isinstance(t_df, torch.Tensor) and tuple(t_df.shape) == (2, 2)
+    assert isinstance(t_s, torch.Tensor) and tuple(t_s.shape) == (2,)
+
 
 @pytest.mark.parametrize("multi_output", [False, True])
 def test_issue217_kernel_ridge_cv_weighted_matches_analytic_reference(multi_output):
@@ -993,33 +1024,85 @@ def test_issue219_chi2_gamma_forwarding_and_precedence(cls, metric):
 
 
 def test_issue219_chi2_gamma_zero_edge_cases():
+    from types import SimpleNamespace
     from statgpu.nonparametric.kernel_methods import chi2_kernel
 
-    # NaN, +inf, and complex inputs must raise ValueError at gamma=0.0
-    for bad_X in (
-        np.array([[np.nan, 1.0], [2.0, 3.0]]),
-        np.array([[np.inf, 1.0], [2.0, 3.0]]),
-        np.array([[1.0 + 0j, 2.0], [3.0, 4.0]]),
-    ):
-        with pytest.raises(ValueError):
-            chi2_kernel(bad_X, gamma=0.0, xp=np)
+    # Non-NumPy xp facade exercising the non-NumPy branch deterministically on CPU
+    sim_xp = SimpleNamespace(
+        float32=np.float32,
+        float64=np.float64,
+        all=np.all,
+        isfinite=np.isfinite,
+        min=np.min,
+        ones=np.ones,
+        sum=np.sum,
+        exp=np.exp,
+        maximum=np.maximum,
+    )
 
-    # Large finite non-negative inputs must NOT overflow to NaN or warn
+    for xp_mod in (np, sim_xp):
+        # Boolean gamma must be rejected
+        for bad_g in (True, False, np.bool_(False)):
+            with pytest.raises(ValueError, match="gamma"):
+                chi2_kernel(np.array([[1.0, 2.0]]), gamma=bad_g, xp=xp_mod)
+
+        # NaN, +inf, complex, string, and empty inputs must raise ValueError at both gamma=0.0 and gamma=1.0
+        for bad_X in (
+            np.array([[np.nan, 1.0], [2.0, 3.0]]),
+            np.array([[np.inf, 1.0], [2.0, 3.0]]),
+            np.array([[1.0 + 0j, 2.0], [3.0, 4.0]]),
+            np.array([["1.0", "2.0"], ["3.0", "4.0"]]),
+            np.empty((0, 2), dtype=np.float64),
+            np.empty((2, 0), dtype=np.float64),
+        ):
+            for g in (0.0, 1.0):
+                with pytest.raises(ValueError):
+                    chi2_kernel(bad_X, gamma=g, xp=xp_mod)
+
+        # Large finite non-negative inputs must NOT overflow to NaN or warn
+        X_big = np.array([[1e200, 0.0], [0.0, 1e200]])
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            K_big = chi2_kernel(X_big, gamma=0.0, xp=xp_mod)
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        assert_allclose(K_big, np.ones((2, 2), dtype=np.float64), rtol=0, atol=0)
+
+        # float32 input preserves float32 dtype matching gamma > 0
+        X_f32 = np.array([[1e20, 0.0], [0.0, 1e20]], dtype=np.float32)
+        with warnings.catch_warnings(record=True) as caught_f32:
+            warnings.simplefilter("always")
+            K_f32 = chi2_kernel(X_f32, gamma=0.0, xp=xp_mod)
+        assert not [w for w in caught_f32 if issubclass(w.category, RuntimeWarning)]
+        assert K_f32.dtype == np.float32
+        assert_allclose(K_f32, np.ones((2, 2), dtype=np.float32), rtol=0, atol=0)
+
     X_big = np.array([[1e200, 0.0], [0.0, 1e200]])
     y_big = np.array([1.0, 2.0])
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        K_big = chi2_kernel(X_big, gamma=0.0, xp=np)
-        kr_big = KernelRidge(alpha=1.0, kernel="chi2", gamma=0.0, device="cpu").fit(X_big, y_big)
-    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
-    assert_allclose(K_big, np.ones((2, 2), dtype=np.float64), rtol=0, atol=0)
+    kr_big = KernelRidge(alpha=1.0, kernel="chi2", gamma=0.0, device="cpu").fit(X_big, y_big)
     assert np.isfinite(kr_big.dual_coef_).all()
 
-    # float32 input preserves float32 dtype matching gamma > 0
-    X_f32 = np.array([[0.2, 0.5], [1.0, 2.0]], dtype=np.float32)
-    K_f32 = chi2_kernel(X_f32, gamma=0.0, xp=np)
-    assert K_f32.dtype == np.float32
-    assert_allclose(K_f32, np.ones((2, 2), dtype=np.float32), rtol=0, atol=0)
+
+def test_issue219_chi2_gamma_zero_torch_cpu():
+    torch = pytest.importorskip("torch")
+    from statgpu.nonparametric.kernel_methods import chi2_kernel
+
+    X_big = torch.tensor([[1e200, 0.0], [0.0, 1e200]], dtype=torch.float64)
+    K_big = chi2_kernel(X_big, gamma=0.0, xp=torch)
+    assert isinstance(K_big, torch.Tensor) and K_big.dtype == torch.float64
+    assert torch.all(K_big == 1.0)
+
+    X_f32 = torch.tensor([[1e20, 0.0], [0.0, 1e20]], dtype=torch.float32)
+    K_f32 = chi2_kernel(X_f32, gamma=0.0, xp=torch)
+    assert K_f32.dtype == torch.float32 and torch.all(K_f32 == 1.0)
+
+    for bad_t in (
+        torch.tensor([[float("nan"), 1.0], [2.0, 3.0]], dtype=torch.float64),
+        torch.tensor([[float("inf"), 1.0], [2.0, 3.0]], dtype=torch.float64),
+        torch.tensor([[1.0 + 0j, 2.0], [3.0, 4.0]]),
+        torch.empty((0, 2), dtype=torch.float64),
+    ):
+        with pytest.raises(ValueError):
+            chi2_kernel(bad_t, gamma=0.0, xp=torch)
 
 
 @pytest.mark.gpu
@@ -1042,6 +1125,24 @@ def test_issue219_chi2_gamma_gpu_parity(device, metric):
     gpu_cv = KernelRidgeCV(alphas=[0.1, 1.0, 10.0], kernel=metric, gamma=3.5, cv=2, random_state=0, device=device).fit(X, y)
     assert gpu_cv.alpha_ == pytest.approx(cpu_cv.alpha_)
     assert_allclose(gpu_cv.cv_results_["mse_table"], cpu_cv.cv_results_["mse_table"], rtol=1e-8, atol=1e-9)
+
+    # gamma=0.0 on GPU handles huge finite values cleanly without overflow to NaN
+    X_big = np.array([[1e200, 0.0], [0.0, 1e200]])
+    y_big = np.array([1.0, 2.0])
+    gpu_zero = KernelRidge(alpha=1.0, kernel=metric, gamma=0.0, device=device).fit(X_big, y_big)
+    _assert_gpu_array(gpu_zero.dual_coef_, device)
+    assert np.isfinite(_to_numpy(gpu_zero.dual_coef_)).all()
+
+    from statgpu.nonparametric.kernel_methods import chi2_kernel
+    xp_gpu = _require_cupy_gpu() if device == "cuda" else _require_torch_gpu()
+    to_gpu = (lambda a: xp_gpu.asarray(a)) if device == "cuda" else (lambda a: xp_gpu.tensor(a, device="cuda"))
+    for bad_X in (
+        np.array([[np.nan, 1.0], [2.0, 3.0]]),
+        np.array([[np.inf, 1.0], [2.0, 3.0]]),
+        np.array([[1.0 + 0j, 2.0], [3.0, 4.0]]),
+    ):
+        with pytest.raises(ValueError):
+            chi2_kernel(to_gpu(bad_X), gamma=0.0, xp=xp_gpu)
 
 
 # =============================================================================
@@ -1226,7 +1327,18 @@ def test_issue233_lassocv_rejects_invalid_max_iter_and_lipschitz_before_cv(monke
     for bad_L in (0.0, -1.0, np.nan, np.inf, True):
         with pytest.raises(ValueError, match="lipschitz_L"):
             LassoCV(alphas=[0.1, 0.2], cv=2, lipschitz_L=bad_L, device="cpu", compute_inference=False).fit(X, y)
+    for bad_solver in ("bogus", "exact", "newton"):
+        with pytest.raises(ValueError, match="solver"):
+            LassoCV(alphas=[0.1, 0.2], cv=2, solver=bad_solver, stopping="coef_delta", device="cpu", compute_inference=False).fit(X, y)
     assert cv_calls == []
+
+    # Direct Lasso must also reject unrecognized solver strings instead of falling into CD
+    with pytest.raises(ValueError, match="solver"):
+        Lasso(alpha=0.1, solver="bogus", stopping="coef_delta", device="cpu", compute_inference=False).fit(X, y)
+    m_mut = Lasso(alpha=0.1, solver="fista", stopping="coef_delta", device="cpu", compute_inference=False)
+    m_mut.solver = "bogus"
+    with pytest.raises(ValueError, match="solver"):
+        m_mut.fit(X, y)
 
 
 @pytest.mark.gpu

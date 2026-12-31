@@ -117,32 +117,9 @@ def _normalize_combine_method(method: str) -> str:
 
 
 def _validate_alpha(alpha: float) -> float:
-    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
-    if isinstance(alpha, rejected):
-        raise ValueError("alpha must be finite and in (0, 1)")
-    ndim = getattr(alpha, "ndim", None)
-    if ndim is not None:
-        if ndim != 0:
-            raise ValueError("alpha must be finite and in (0, 1)")
-        dtype = getattr(alpha, "dtype", None)
-        kind = getattr(dtype, "kind", None)
-        if kind is not None:
-            if kind not in ("i", "u", "f"):
-                raise ValueError("alpha must be finite and in (0, 1)")
-        elif dtype is not None:
-            dtype_str = str(dtype).lower()
-            if "bool" in dtype_str or "complex" in dtype_str:
-                raise ValueError("alpha must be finite and in (0, 1)")
-        try:
-            alpha = alpha.item()
-        except Exception as exc:
-            raise ValueError("alpha must be finite and in (0, 1)") from exc
-        if isinstance(alpha, rejected):
-            raise ValueError("alpha must be finite and in (0, 1)")
-    try:
-        alpha_f = float(alpha)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("alpha must be finite and in (0, 1)") from exc
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    alpha_f = _coerce_real_scalar(alpha, "alpha must be finite and in (0, 1)")
     if not math.isfinite(alpha_f) or alpha_f <= 0.0 or alpha_f >= 1.0:
         raise ValueError("alpha must be finite and in (0, 1)")
     return alpha_f

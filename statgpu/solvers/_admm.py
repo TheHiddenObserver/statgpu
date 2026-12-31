@@ -37,32 +37,13 @@ __all__ = ["admm_solver"]
 
 def _validate_admm_rho(value, name: str = "admm_rho") -> float:
     """Validate that an ADMM penalty parameter is a finite positive float."""
-    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
-    if isinstance(value, rejected):
-        raise ValueError(f"{name} must be a finite positive float, got {value!r}")
-    ndim = getattr(value, "ndim", None)
-    if ndim is not None:
-        if ndim != 0:
-            raise ValueError(f"{name} must be a finite positive scalar float, got {value!r}")
-        dtype = getattr(value, "dtype", None)
-        kind = getattr(dtype, "kind", None)
-        if kind is not None:
-            if kind not in ("i", "u", "f"):
-                raise ValueError(f"{name} must be a finite positive float, got {value!r}")
-        elif dtype is not None:
-            dtype_str = str(dtype).lower()
-            if "bool" in dtype_str or "complex" in dtype_str:
-                raise ValueError(f"{name} must be a finite positive float, got {value!r}")
-        try:
-            value = value.item()
-        except Exception as exc:
-            raise ValueError(f"{name} must be a finite positive float, got {value!r}") from exc
-        if isinstance(value, rejected):
-            raise ValueError(f"{name} must be a finite positive float, got {value!r}")
-    try:
-        rho_f = float(value)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"{name} must be a finite positive float, got {value!r}") from exc
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    rho_f = _coerce_real_scalar(
+        value,
+        f"{name} must be a finite positive float, got {value!r}",
+        scalar_error_message=f"{name} must be a finite positive scalar float, got {value!r}",
+    )
     if not math.isfinite(rho_f) or rho_f <= 0.0:
         raise ValueError(f"{name} must be finite and > 0, got {value!r}")
     return rho_f

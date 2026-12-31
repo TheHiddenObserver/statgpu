@@ -17,7 +17,8 @@ from typing import Optional
 import inspect
 import numpy as np
 
-from statgpu.backends import _to_float_scalar, xp_maximum
+from statgpu.backends import _to_float_scalar, xp_maximum, xp_ones
+from statgpu.backends._utils import _coerce_real_scalar
 
 
 # ---------------------------------------------------------------------------
@@ -329,6 +330,21 @@ def _chi2_kernel_numpy_fallback(X, Y, gamma=1.0, max_elements=2_000_000):
     return np.exp(-float(gamma) * chi2_dist)
 
 
+def _is_invalid_chi2_input_dtype(arr) -> bool:
+    """Return True if *arr* is complex or non-numeric (bool/string/object/etc.)."""
+    is_complex_fn = getattr(arr, "is_complex", None)
+    if callable(is_complex_fn) and bool(is_complex_fn()):
+        return True
+    dtype = getattr(arr, "dtype", None)
+    kind = getattr(dtype, "kind", None)
+    if kind is not None:
+        return kind not in ("i", "u", "f")
+    if dtype is not None:
+        dtype_str = str(dtype).lower()
+        return "bool" in dtype_str or "complex" in dtype_str
+    return False
+
+
 def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
     r"""Chi-squared kernel.
 
@@ -363,16 +379,13 @@ def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
     """
     if xp is None:
         xp = np
-    if not np.isfinite(gamma) or gamma < 0:
+    gamma_f = _coerce_real_scalar(gamma, "gamma must be finite and non-negative")
+    if not np.isfinite(gamma_f) or gamma_f < 0.0:
         raise ValueError("gamma must be finite and non-negative")
 
     if xp is np:
         X = np.asarray(X)
         Y = X if Y is None else np.asarray(Y)
-        if np.iscomplexobj(X) or np.iscomplexobj(Y):
-            raise ValueError(
-                "chi2_kernel requires finite real non-negative input features"
-            )
     elif Y is None:
         Y = X
 
@@ -380,26 +393,38 @@ def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
         raise ValueError("X and Y must be two-dimensional arrays")
     if X.shape[1] != Y.shape[1]:
         raise ValueError("X and Y must have the same number of features")
+    if int(X.shape[0]) == 0 or int(X.shape[1]) == 0 or int(Y.shape[0]) == 0:
+        raise ValueError("X and Y must be non-empty two-dimensional arrays")
+    if _is_invalid_chi2_input_dtype(X) or _is_invalid_chi2_input_dtype(Y):
+        raise ValueError(
+            "chi2_kernel requires finite real non-negative input features"
+        )
+    if not bool(_to_float_scalar(xp.all(xp.isfinite(X)))) or not bool(
+        _to_float_scalar(xp.all(xp.isfinite(Y)))
+    ):
+        raise ValueError(
+            "chi2_kernel requires finite real non-negative input features"
+        )
     if _to_float_scalar(xp.min(X)) < 0 or _to_float_scalar(xp.min(Y)) < 0:
         raise ValueError("chi2_kernel requires non-negative input features")
 
-    if xp is np:
-        if float(gamma) == 0.0:
-            if not (np.all(np.isfinite(X)) and np.all(np.isfinite(Y))):
-                raise ValueError(
-                    "chi2_kernel requires finite real non-negative input features"
-                )
-            out_dtype = (
-                np.float32
-                if (X.dtype == np.float32 and Y.dtype == np.float32)
-                else np.float64
+    if gamma_f == 0.0:
+        out_dtype = (
+            xp.float32
+            if (
+                getattr(X, "dtype", None) == xp.float32
+                and getattr(Y, "dtype", None) == xp.float32
             )
-            return np.ones((X.shape[0], Y.shape[0]), dtype=out_dtype)
+            else xp.float64
+        )
+        return xp_ones((int(X.shape[0]), int(Y.shape[0])), out_dtype, xp, ref_arr=X)
+
+    if xp is np:
         try:
             from sklearn.metrics.pairwise import chi2_kernel as _sk_chi2
-            return _sk_chi2(X, Y, gamma=gamma)
+            return _sk_chi2(X, Y, gamma=gamma_f)
         except ImportError:
-            return _chi2_kernel_numpy_fallback(X, Y, gamma=gamma)
+            return _chi2_kernel_numpy_fallback(X, Y, gamma=gamma_f)
 
     X_exp = X[:, None, :]
     Y_exp = Y[None, :, :]
@@ -407,7 +432,7 @@ def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
     denominator = X_exp + Y_exp
     denom_safe = xp_maximum(denominator, 1e-10, xp)
     chi2_dist = xp.sum(numerator / denom_safe, axis=2)
-    return xp.exp(-gamma * chi2_dist)
+    return xp.exp(-gamma_f * chi2_dist)
 
 
 # ---------------------------------------------------------------------------

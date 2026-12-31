@@ -323,32 +323,11 @@ def _random_permutation_inds(length: int, random_state: Optional[int]):
 
 
 def _validate_q(q: float) -> float:
-    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
-    if isinstance(q, rejected):
-        raise ValueError("q must be finite and strictly between 0 and 1")
-    ndim = getattr(q, "ndim", None)
-    if ndim is not None:
-        if ndim != 0:
-            raise ValueError("q must be finite and strictly between 0 and 1")
-        dtype = getattr(q, "dtype", None)
-        kind = getattr(dtype, "kind", None)
-        if kind is not None:
-            if kind not in ("i", "u", "f"):
-                raise ValueError("q must be finite and strictly between 0 and 1")
-        elif dtype is not None:
-            dtype_str = str(dtype).lower()
-            if "bool" in dtype_str or "complex" in dtype_str:
-                raise ValueError("q must be finite and strictly between 0 and 1")
-        try:
-            q = q.item()
-        except Exception as exc:
-            raise ValueError("q must be finite and strictly between 0 and 1") from exc
-        if isinstance(q, rejected):
-            raise ValueError("q must be finite and strictly between 0 and 1")
-    try:
-        q_f = float(q)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("q must be finite and strictly between 0 and 1") from exc
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    q_f = _coerce_real_scalar(
+        q, "q must be finite and strictly between 0 and 1"
+    )
     if not np.isfinite(q_f) or q_f <= 0.0 or q_f >= 1.0:
         raise ValueError("q must be finite and strictly between 0 and 1")
     return q_f
