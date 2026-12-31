@@ -76,9 +76,10 @@ _PROVENANCE_FIELDS = (
 
 
 def _penalty_name(estimator) -> str:
-    return str(
-        getattr(getattr(estimator, "_penalty", None), "name", estimator.penalty)
-    ).strip().lower()
+    pen = getattr(estimator, "_penalty", None)
+    if pen is None:
+        pen = getattr(estimator, "penalty", "")
+    return str(getattr(pen, "name", pen)).strip().lower()
 
 
 def _loss_name(estimator) -> str:
@@ -134,13 +135,18 @@ def _unsupported(estimator, request: str, *, reason: str) -> NotImplementedError
 
 def _validate_debiased_covariance(estimator, request: str) -> str:
     """Reject unsupported robust/HAC covariance requests for debiased inference."""
-    from statgpu.linear_model._gaussian_inference import validate_cov_type
+    from statgpu.linear_model._gaussian_inference import (
+        validate_cov_type,
+        validate_hac_maxlags,
+    )
 
     raw_cov = getattr(estimator, "cov_type", "nonrobust")
     cov_type = validate_cov_type(raw_cov)
     hac_maxlags = getattr(
         estimator, "hac_maxlags", getattr(estimator, "_hac_maxlags", None)
     )
+    if hac_maxlags is not None:
+        hac_maxlags = validate_hac_maxlags(hac_maxlags)
     if cov_type != "nonrobust":
         raise _unsupported(
             estimator,
@@ -890,7 +896,11 @@ def _install_cv_fit():
     def wrapped(self, X, y, sample_weight=None):
         if bool(getattr(self, "compute_inference", False)):
             if str(self.loss).lower() == "cox_ph":
-                self._fitted = False
+                reset = getattr(self, "_reset_cv_fit_state", None)
+                if callable(reset):
+                    reset()
+                else:
+                    self._fitted = False
                 raise NotImplementedError(
                     "PenalizedGLM_CV(loss='cox_ph') is estimation-only; set "
                     "compute_inference=False."
@@ -904,7 +914,11 @@ def _install_cv_fit():
                     try:
                         _validate_debiased_covariance(self, req)
                     except Exception:
-                        self._fitted = False
+                        reset = getattr(self, "_reset_cv_fit_state", None)
+                        if callable(reset):
+                            reset()
+                        else:
+                            self._fitted = False
                         raise
         value = current(self, X, y, sample_weight=sample_weight)
         if bool(getattr(self, "compute_inference", False)):

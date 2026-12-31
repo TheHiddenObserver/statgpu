@@ -362,7 +362,7 @@ Discard nonfinite fits, review feature units/scales and kernel parameters, then 
 
 These estimators do not expose coefficient-level standard errors, hypothesis tests, or confidence intervals. There is no strict/approximate inference mode. Nystroem is an explicit low-rank kernel approximation, not a silent fallback for an exact estimator. Evaluate prediction scores, CV loss, embeddings, approximation diagnostics, and application-specific behavior.
 
-For kernel ridge, verify the regularized linear system or compare with scikit-learn using the same kernel, alpha, data, and **unweighted summed-loss** objective. A jitter-stabilized solve may differ from the original system. For CV, inspect finite per-candidate MSE and verify that the final refit uses selected alpha. For Nystroem comparisons, align selected landmarks, their order, and the singular-value floor. Compare KernelPCA subspaces when eigenvector sign/basis ambiguity matters. CPU checks do not establish GPU numerical accuracy or speed; validate on the intended device.
+For kernel ridge, verify the regularized linear system or compare with scikit-learn using the same kernel, alpha, data, `sample_weight`, and **summed-loss** objective. A jitter-stabilized solve may differ from the original system. For CV, inspect finite per-candidate MSE and verify that the final refit uses selected alpha. For Nystroem comparisons, align selected landmarks, their order, and the singular-value floor. Compare KernelPCA subspaces when eigenvector sign/basis ambiguity matters. CPU checks do not establish GPU numerical accuracy or speed; validate on the intended device.
 
 ## Complexity
 

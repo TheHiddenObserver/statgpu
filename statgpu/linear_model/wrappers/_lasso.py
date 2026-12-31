@@ -2153,6 +2153,11 @@ class Lasso(_PenalizedLinearRegression):
         Penalized prediction intercept, or zero without an intercept.
     n_iter_ : int
         Number of optimization iterations, not a KKT certificate.
+    converged_ : bool
+        Published by direct sparse Gaussian FISTA/FISTA-BB/coordinate descent
+        fits (``True`` when the configured ``stopping`` criterion was met,
+        ``False`` when ``max_iter`` was exhausted). Absent for solvers that do
+        not publish ``converged_``.
     nodewise_alpha_ : float or None
         Resolved multi-feature node-wise tuning; None for a one-feature fit
         or another inference method.

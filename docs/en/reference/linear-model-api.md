@@ -143,7 +143,7 @@ reporting arrays below are NumPy arrays, even after GPU fitting.
 
 | Result | Shape and meaning |
 |---|---|
-| `coef_`, `intercept_`, `n_iter_` | Penalized prediction slopes `(p,)`, scalar intercept (zero without an intercept), and iteration count. None of these certifies KKT optimality. |
+| `coef_`, `intercept_`, `n_iter_`, `converged_` | Penalized prediction slopes `(p,)`, scalar intercept (zero without an intercept), iteration count, and (for direct FISTA/FISTA-BB/CD fits) boolean `converged_` indicating whether the configured `stopping` rule was met (`True` under `stopping="kkt"` certifies KKT residual `<= tol`; `converged_` is absent on solvers that do not publish it). |
 | `_params`, `_bse`, `_tvalues` / `_zvalues`, `_pvalues`, `_conf_int` | Successful inference: vectors `(k,)`, CI `(k,2)`. With an intercept, row 0 is its reporting estimate and remaining rows are slopes. Without an intercept, every row is a slope in feature order. Fields can remain `None` without inference. `_params` may be debiased or active-set-refit parameters, not the penalized prediction fit. |
 | `_inference_result` | Structured `params`, `bse`, `statistic`, `pvalues`, `conf_int`, `method`, `distribution`, `metadata`. Use these fields to identify the actual procedure and target. |
 | `nodewise_alpha_` | Resolved node-wise penalty after successful multi-feature debiased inference; `None` for one-feature or other inference paths. |
@@ -207,7 +207,7 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 | `predict(X,return_cpu=True)` | `(m,)` predictions. Default returns NumPy even after GPU fitting; `False` preserves the fitted NumPy/CuPy/Torch backend. |
 | `score(X,y,sample_weight=None)` | Python float R²; optional evaluation weights define weighted mean and residual sums. They are not automatically inherited from training. Check weights are finite, nonnegative, length m and have positive sum: this score path currently accepts negative weights and can return invalid R² above 1. Use flat y and NumPy/host evaluation y and weights; GPU-native response conversion is not supplied by this squared-error score path. |
 | `summary()` | Prints coefficient/inference reporting and returns `None`; requires successful enabled inference. |
-| `coef_`, `intercept_`, `n_iter_` | Penalized prediction slopes `(p,)`, scalar intercept, iteration count. Reaching the iteration limit does not establish convergence. |
+| `coef_`, `intercept_`, `n_iter_`, `converged_` | Penalized prediction slopes `(p,)`, scalar intercept, iteration count, and (for direct FISTA/FISTA-BB/CD fits) boolean `converged_` indicating whether the configured `stopping` criterion was satisfied. |
 | `_params`, `_bse`, `_tvalues`, `_zvalues`, `_pvalues`, `_conf_int` | Reporting parameters/uncertainty, not necessarily prediction coefficients. Usually `(k,)` and `(k,2)` for CI, with intercept first; availability depends on the inference method. |
 | `_inference_result`, `nodewise_alpha_` | Structured result (`params`, `bse`, `statistic`, `pvalues`, `conf_int`, `method`, `distribution`, `metadata`) and resolved multi-feature node-wise tuning. |
 | `inference_requested_method_`, `inference_resolved_method_`, `inference_method_`, `inference_target_`, `penalty_conditioning_`, `penalty_selection_adjusted_` | Debiased/bootstrap inference records public procedure/target fields. The current `post_selection_ols` path can leave `inference_method_` and `inference_target_` as `None` despite successful inference; read `_inference_result.method` and `_inference_result.metadata` for that path. These are reporting attributes, not extra constructor parameters. |
@@ -819,8 +819,7 @@ follow the [estimator reference](estimator-api.md).
 `alpha_` is selected by minimum mean validation MSE; `best_score_` is its
 **negative**, not the positive loss or final-model R². For a alphas and f folds,
 `alphas_`/`mean_mse_` are `(a,)`, and `cv_results_` contains only `mse_path` `(a,f)`.
-There is no `cv_results_["mean_mse"]` key. `coef_` `(p,)`, scalar `intercept_`,
-`n_iter_` and `estimator_` describe the full-data refit. Inference belongs to
+There is no `cv_results_["mean_mse"]` key. `coef_` `(p,)`, scalar `intercept_`, `n_iter_`, `converged_` (propagated when published by `estimator_`), and `estimator_` describe the full-data refit. Inference belongs to
 `estimator_` and conditions on alpha; it does not account for tuning uncertainty.
 `mse_path_` also exposes the `(a,f)` loss array. `cv_solver_` records the resolved
 CV algorithm, while `solver` controls the final Lasso only. `nodewise_alpha_`

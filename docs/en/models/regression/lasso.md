@@ -112,7 +112,9 @@ or omit real signals. This test score measures prediction, not interval coverage
   selecting variables on the same data adds uncertainty that the methods below
   do not automatically remove. See [cross-validation](../../guides/cross-validation.md).
 
-## Solvers and current control limitations
+<a id="solvers-and-current-control-limitations"></a>
+
+## Solvers and convergence controls
 
 `solver` selects the algorithm; `device` selects its execution location. Use
 `solver="coordinate_descent"` for CPU coordinate descent or `solver="fista"`
@@ -122,12 +124,13 @@ for a supported CPU/GPU proximal fit. Other combinations are described in the
 Direct sparse Gaussian fits honor both `stopping="coef_delta"` (default) and
 `stopping="kkt"` across CPU FISTA, CPU coordinate descent, and GPU FISTA:
 
-- `stopping="coef_delta"` monitors coefficient movement (sum of absolute
-  changes on CPU FISTA/CD, Euclidean step norm on GPU FISTA).
-- `stopping="kkt"` checks the exact average-loss L1/L2 KKT subgradient
-  violation against `tol`, sets `converged_` (`True` when satisfied, `False`
-  when `max_iter` is exhausted), and emits a `ConvergenceWarning` if `max_iter`
-  is reached before KKT convergence.
+- `stopping="coef_delta"` monitors L1 coefficient movement (sum of absolute
+  changes; checked every iteration on CPU FISTA/CD, and every 5th iteration
+  plus the final iteration on GPU FISTA).
+- `stopping="kkt"` checks the exact average-loss L1/L2 KKT residual against
+  `tol`, sets `converged_` (`True` when satisfied, `False` when `max_iter` is
+  exhausted), and emits a `ConvergenceWarning` if `max_iter` is reached before
+  KKT convergence.
 - `stopping="kkt"` is rejected with `ValueError` for unsupported direct solvers
   such as `solver="admm"` (which monitors primal/dual residuals).
 
@@ -362,7 +365,7 @@ described above still applies.
 
 ## Outputs
 
-- Penalized prediction fit: `intercept_`, `coef_`, `n_iter_`
+- Penalized prediction fit: `intercept_`, `coef_`, `n_iter_`, and `converged_` (boolean published by direct FISTA/FISTA-BB/coordinate-descent fits; absent for solvers that do not publish it)
 - Inference (if enabled): `_params`, `_bse`, `_tvalues` / `_zvalues`, `_pvalues`, `_conf_int`, `_inference_result`
 - Successful multi-feature `debiased` inference: `nodewise_alpha_` records the resolved node-wise tuning value; p=1 and non-node-wise inference leave it `None`.
 - Under `inference_method="post_selection_ols"`, `coef_` remains penalized while `_params` contains the active-set OLS/WLS refit embedded in the full parameter layout.

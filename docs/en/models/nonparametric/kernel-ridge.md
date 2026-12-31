@@ -199,7 +199,7 @@ and backend boundary.
 it retries with increasing diagonal jitter. A stabilized result need not solve
 the original displayed system exactly. Prefer a positive, well-scaled `alpha`;
 when checking against scikit-learn or the linear system, align the kernel,
-regularization, data, and unweighted summed-loss objective.
+regularization, data, `sample_weight`, and summed-loss objective.
 
 `fit(X, y, sample_weight=None)` supports nonnegative finite observation weights
 with positive sum under the summed-loss objective

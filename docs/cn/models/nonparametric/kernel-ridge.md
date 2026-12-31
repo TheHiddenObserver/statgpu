@@ -177,8 +177,8 @@ np.testing.assert_allclose(
 
 `KernelRidge` 直接求解正则化线性系统。若线性代数操作抛出异常，会逐步增大对角
 扰动后重试；得到的稳定化解未必精确满足最初显示的系统。优先选择尺度合理的
-正 `alpha`。与 scikit-learn 或线性系统对照时，要对齐核、正则化、数据以及无权重
-的求和损失目标。
+正 `alpha`。与 scikit-learn 或线性系统对照时，要对齐核、正则化、数据、
+`sample_weight` 以及按损失求和的目标。
 
 `fit(X, y, sample_weight=None)` 支持有限、非负且总和为正的观测权重，对应求和
 损失目标 $\sum_i w_i (y_i - f(x_i))^2 + \alpha \lVert f\rVert_{\mathcal{H}}^2$。

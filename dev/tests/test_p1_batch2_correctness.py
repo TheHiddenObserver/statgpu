@@ -36,6 +36,7 @@ from statgpu import (
     PenalizedLinearRegression,
     PenalizedLogisticRegression,
 )
+from statgpu.backends import _to_numpy
 from statgpu.feature_selection import (
     FixedXKnockoffSelector,
     KnockoffSelector,
@@ -75,7 +76,23 @@ _INVALID_UNIT_INTERVAL = [
     pytest.param(True, id="bool-true"),
     pytest.param(False, id="bool-false"),
     pytest.param(np.bool_(True), id="np-bool-true"),
+    pytest.param(np.array(np.nan), id="np-0d-nan"),
+    pytest.param(np.float32(np.nan), id="np-float32-nan"),
+    pytest.param(np.array(True), id="np-0d-bool"),
+    pytest.param(np.array([0.5]), id="np-1d-single"),
+    pytest.param("0.5", id="str-num"),
+    pytest.param(np.array("0.5"), id="np-0d-str"),
+    pytest.param(bytearray(b"0.5"), id="bytearray-num"),
+    pytest.param(0.5 + 0j, id="complex"),
+    pytest.param(None, id="none"),
 ]
+
+
+def _assert_gpu_array(arr, backend: str) -> None:
+    if backend in ("cuda", "cupy"):
+        assert hasattr(arr, "get"), f"Expected CuPy GPU array, got {type(arr)}"
+    else:
+        assert getattr(arr, "is_cuda", False), f"Expected Torch CUDA tensor, got {type(arr)}"
 
 
 def _require_cupy_gpu():
@@ -222,6 +239,34 @@ def test_issue180_debiased_nonrobust_records_cov_type_and_summary(capsys):
         out = capsys.readouterr().out
         assert re.search(r"Covariance Type:\s+nonrobust", out)
 
+    # Weighted debiased cov_type="nonrobust" + summary() on post_selection_ols, l2, bootstrap
+    w = np.linspace(0.5, 2.0, len(X))
+    m_w = PenalizedLinearRegression(
+        penalty="l1", alpha=0.1, device="cpu", solver="fista",
+        compute_inference=True, inference_method="debiased", cov_type="nonrobust",
+    ).fit(X, y, sample_weight=w)
+    assert m_w._inference_result.cov_type == "nonrobust"
+    assert m_w._inference_result.metadata.get("covariance_convention") == "nonrobust"
+
+    for penalty, method, cov, expected_cov in [
+        ("l1", "post_selection_ols", "hc3", "hc3"),
+        ("l2", "auto", "hc1", "hc1"),
+        ("l1", "bootstrap", "nonrobust", "nonrobust"),
+    ]:
+        kw = {"cov_type": cov}
+        m = PenalizedLinearRegression(
+            penalty=penalty, alpha=0.1, device="cpu",
+            solver="exact" if penalty == "l2" else "fista",
+            compute_inference=True, inference_method=method, **kw,
+        )
+        if method == "bootstrap":
+            m.n_bootstrap = 8
+            m.bootstrap_random_state = 1
+        m.fit(X, y)
+        m.summary()
+        out = capsys.readouterr().out
+        assert re.search(rf"Covariance Type:\s+{expected_cov}", out)
+
 
 def test_issue180_penalized_glm_cv_prevalidates_debiased_cov_before_folds(monkeypatch):
     X, y = _heteroskedastic_regression_data()
@@ -236,15 +281,44 @@ def test_issue180_penalized_glm_cv_prevalidates_debiased_cov_before_folds(monkey
 
     monkeypatch.setattr(_penalized_cv, "kfold_indices", spy_split)
 
-    for kw in ({"cov_type": "hc3"}, {"cov_type": "nonrobust", "hac_maxlags": 2}):
-        cv = PenalizedGLM_CV(
-            loss="squared_error", penalty="l1", alpha_grid=[0.05, 0.2], cv=2,
-            device="cpu", compute_inference=True, inference_method="auto", **kw,
-        )
-        with pytest.raises(NotImplementedError):
-            cv.fit(X, y)
-        assert not getattr(cv, "_fitted", False)
+    # Test both string penalties and Penalty objects (L1Penalty / ElasticNetPenalty)
+    for pen in ("l1", L1Penalty(0.1), ElasticNetPenalty(0.1, 0.5)):
+        for kw in ({"cov_type": "hc3"}, {"cov_type": "nonrobust", "hac_maxlags": 2}):
+            cv = PenalizedGLM_CV(
+                loss="squared_error", penalty=pen, alpha_grid=[0.05, 0.2], cv=2,
+                device="cpu", compute_inference=True, inference_method="auto", **kw,
+            )
+            with pytest.raises(NotImplementedError):
+                cv.fit(X, y)
+            assert not getattr(cv, "_fitted", False)
     assert called["folds"] == 0, "CV folds should not run when debiased cov_type/hac_maxlags is rejected"
+
+    # Invalid hac_maxlags (-1 / "bogus") raises ValueError consistently on PenalizedGLM_CV
+    for bad_lags in (-1, "bogus"):
+        cv_bad = PenalizedGLM_CV(
+            loss="squared_error", penalty="l1", alpha_grid=[0.05, 0.2], cv=2,
+            device="cpu", compute_inference=True, inference_method="debiased",
+            cov_type="nonrobust", hac_maxlags=bad_lags,
+        )
+        with pytest.raises(ValueError):
+            cv_bad.fit(X, y)
+
+    # Failed pre-CV refit rolls back ALL prior fitted & inference state cleanly
+    monkeypatch.undo()
+    cv_ok = PenalizedGLM_CV(
+        loss="squared_error", penalty="l1", alpha_grid=[0.05, 0.2], cv=2,
+        device="cpu", compute_inference=True, inference_method="debiased",
+        cov_type="nonrobust",
+    ).fit(X, y)
+    assert cv_ok._fitted and cv_ok.coef_ is not None and cv_ok._inference_result is not None
+    cv_ok.cov_type = "hc3"
+    with pytest.raises(NotImplementedError):
+        cv_ok.fit(X, y)
+    assert not cv_ok._fitted
+    assert cv_ok.coef_ is None
+    assert cv_ok.estimator_ is None
+    assert cv_ok._inference_result is None
+    assert cv_ok._bse is None
 
 
 def test_issue180_refit_transition_clears_stale_state_and_preserves_other_routes():
@@ -391,9 +465,18 @@ def test_issue181_gam_fit_rejects_sample_weight_and_unknown_kwargs_early(monkeyp
     with pytest.raises(ValueError, match="y is required"):
         fresh.fit(X, None)
 
-    # Restore _build_basis isn't needed for predict? predict calls _build_basis, so undo patch first
+    # Non-finite sample_weight is rejected earlier with ValueError by BaseEstimator finite guard
+    w_nan = np.ones(len(X))
+    w_nan[0] = np.nan
+    with pytest.raises(ValueError):
+        fresh.fit(X, y, sample_weight=w_nan)
+
+    # Restore _build_basis before predict and verify sklearn clone compatibility
     monkeypatch.undo()
     assert_allclose(fitted.predict(X), pred_before, rtol=1e-12, atol=1e-12)
+    clone = pytest.importorskip("sklearn.base").clone
+    cloned = clone(fitted)
+    assert cloned.get_params() == fitted.get_params()
 
 
 @pytest.mark.gpu
@@ -412,7 +495,9 @@ def test_issue181_gam_fit_gpu(device):
     with pytest.raises(TypeError, match="extra_kw"):
         model.fit(X, y, extra_kw=1)
     model.fit(X, y, sample_weight=None)
-    assert model._fitted and np.isfinite(np.asarray(model.coef_)).all()
+    assert model._fitted
+    _assert_gpu_array(model.coef_, device)
+    assert np.isfinite(_to_numpy(model.coef_)).all()
 
 
 # =============================================================================
@@ -489,6 +574,10 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
 
     invalid_weights = [
         np.array([True, True, True, True]),
+        np.array([True, True, True, True], dtype=object),
+        np.array(["1.0", "2.0", "3.0", "4.0"]),
+        ["1.0", "2.0", "3.0", "4.0"],
+        [{"a": 1}] * 4,
         np.array([1.0 + 0j, 1.0, 1.0, 1.0]),
         np.ones((4, 1)),
         np.ones(3),
@@ -503,6 +592,24 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
             model.fit(X, y, sample_weight=bad_w)
         assert_allclose(model.dual_coef_, dual_before, rtol=0, atol=0)
         assert_allclose(model.predict(X), pred_before, rtol=0, atol=0)
+
+    # Custom float32 callable kernel keeps float64 weighted dual_coef_ without truncation
+    def float32_rbf(A, B):
+        diff = A[:, None, :] - B[None, :, :]
+        return np.exp(-0.5 * np.sum(diff ** 2, axis=2)).astype(np.float32)
+
+    m_f32 = KernelRidge(alpha=0.5, kernel=float32_rbf, device="cpu").fit(
+        X, y, sample_weight=np.array([1.0, 2.0, 0.0, 1.5])
+    )
+    assert m_f32.dual_coef_.dtype == np.float64 and np.isfinite(m_f32.dual_coef_).all()
+
+    # Singular weighted alpha=0.0 triggers jitter escalation cleanly on CPU
+    X_dup = np.array([[0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [2.0, 3.0]])
+    y_dup = np.array([1.0, 1.0, 2.0, 3.0])
+    m_sing = KernelRidge(alpha=0.0, kernel="linear", device="cpu").fit(
+        X_dup, y_dup, sample_weight=np.array([1.0, 2.0, 1.5, 0.0])
+    )
+    assert np.isfinite(m_sing.dual_coef_).all() and m_sing.dual_coef_[3, 0] == 0.0
 
 
 @pytest.mark.parametrize("multi_output", [False, True])
@@ -592,14 +699,59 @@ def test_issue217_kernel_ridge_cv_auto_grid_scaling_and_zero_fold_rejection():
         m_auto.fit(X, y, sample_weight=w_zero_fold)
     assert_allclose(m_auto.dual_coef_, dual_before, rtol=0, atol=0)
 
+    # Zero-weight validation row with huge finite response (1e200) must NOT cause 0*inf=NaN
+    y_huge = y.copy()
+    y_huge[0] = 1e200
+    w_huge = np.ones(len(X))
+    w_huge[0] = 0.0
+    m_huge = KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=4, random_state=5, device="cpu").fit(
+        X, y_huge, sample_weight=w_huge
+    )
+    assert np.isfinite(m_huge.cv_results_["mean_mse"]).all()
+    assert np.isfinite(m_huge.best_score_)
+    assert np.isfinite(m_huge.dual_coef_).all()
+    assert m_huge.dual_coef_[0, 0] == 0.0
+
+    # Constant positive-weight validation target (var_va == 0) produces finite R^2
+    y_const = np.full(len(X), 3.0)
+    m_const = KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=4, random_state=5, device="cpu").fit(
+        X, y_const, sample_weight=w
+    )
+    assert np.isfinite(m_const.cv_results_["r2_table"]).all()
+    assert np.isfinite(m_const.best_score_)
+
+
+def test_issue217_kernel_ridge_cv_refit_failure_preserves_prior_state(monkeypatch):
+    rng = np.random.default_rng(2175)
+    X = rng.normal(size=(12, 2))
+    y = rng.normal(size=12)
+    cv = KernelRidgeCV(alphas=[0.1, 1.0], cv=3, random_state=0, device="cpu").fit(X, y)
+    alpha_before = cv.alpha_
+    dual_before = cv.dual_coef_.copy()
+    pred_before = cv.predict(X).copy()
+
+    monkeypatch.setattr(
+        KernelRidge,
+        "fit",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("injected final refit failure")),
+    )
+    with pytest.raises(RuntimeError, match="injected final refit failure"):
+        cv.fit(X, y + 1.0)
+    assert cv._fitted
+    assert cv.alpha_ == alpha_before
+    assert_allclose(cv.dual_coef_, dual_before, rtol=0, atol=0)
+    assert_allclose(cv.predict(X), pred_before, rtol=0, atol=0)
+
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("device", ["cuda", "torch"])
 def test_issue217_weighted_kernel_ridge_and_cv_gpu_parity(device):
     if device == "cuda":
-        _require_cupy_gpu()
+        cp = _require_cupy_gpu()
+        to_dev = lambda a: cp.asarray(a)
     else:
-        _require_torch_gpu()
+        torch = _require_torch_gpu()
+        to_dev = lambda a: torch.tensor(a, dtype=torch.float64, device="cuda")
     rng = np.random.default_rng(2172)
     X = rng.normal(size=(20, 3))
     y = np.column_stack([np.sin(X[:, 0]), X[:, 1] - 0.5 * X[:, 2]])
@@ -607,20 +759,33 @@ def test_issue217_weighted_kernel_ridge_and_cv_gpu_parity(device):
     w[3] = 0.0
 
     cpu_kr = KernelRidge(alpha=0.4, kernel="rbf", gamma=0.5, device="cpu").fit(X, y, sample_weight=w)
-    gpu_kr = KernelRidge(alpha=0.4, kernel="rbf", gamma=0.5, device=device).fit(X, y, sample_weight=w)
-    assert_allclose(np.asarray(gpu_kr.dual_coef_), cpu_kr.dual_coef_, rtol=1e-9, atol=1e-10)
-    assert_allclose(gpu_kr.predict(X).get() if device == "cuda" else gpu_kr.predict(X).cpu().numpy(),
-                    cpu_kr.predict(X), rtol=1e-9, atol=1e-10)
+    for sw_in in (w, to_dev(w)):
+        gpu_kr = KernelRidge(alpha=0.4, kernel="rbf", gamma=0.5, device=device).fit(X, y, sample_weight=sw_in)
+        _assert_gpu_array(gpu_kr.dual_coef_, device)
+        pred_gpu = gpu_kr.predict(X)
+        _assert_gpu_array(pred_gpu, device)
+        assert_allclose(_to_numpy(gpu_kr.dual_coef_), cpu_kr.dual_coef_, rtol=1e-9, atol=1e-10)
+        assert_allclose(_to_numpy(pred_gpu), cpu_kr.predict(X), rtol=1e-9, atol=1e-10)
+
+    # Singular weighted alpha=0.0 jitter escalation works on CuPy & Torch CUDA too
+    X_dup = np.array([[0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [2.0, 3.0]])
+    y_dup = np.array([1.0, 1.0, 2.0, 3.0])
+    gpu_sing = KernelRidge(alpha=0.0, kernel="linear", device=device).fit(
+        X_dup, y_dup, sample_weight=np.array([1.0, 2.0, 1.5, 0.0])
+    )
+    _assert_gpu_array(gpu_sing.dual_coef_, device)
+    assert np.isfinite(_to_numpy(gpu_sing.dual_coef_)).all()
 
     cpu_cv = KernelRidgeCV(alphas=[0.05, 0.5, 5.0], gamma=0.5, cv=3, random_state=4, device="cpu").fit(
         X, y, sample_weight=w
     )
     gpu_cv = KernelRidgeCV(alphas=[0.05, 0.5, 5.0], gamma=0.5, cv=3, random_state=4, device=device).fit(
-        X, y, sample_weight=w
+        X, y, sample_weight=to_dev(w)
     )
     assert gpu_cv.alpha_ == pytest.approx(cpu_cv.alpha_)
     assert_allclose(gpu_cv.cv_results_["mse_table"], cpu_cv.cv_results_["mse_table"], rtol=1e-8, atol=1e-9)
-    assert_allclose(gpu_cv.dual_coef_, cpu_cv.dual_coef_, rtol=1e-8, atol=1e-9)
+    _assert_gpu_array(gpu_cv.dual_coef_, device)
+    assert_allclose(_to_numpy(gpu_cv.dual_coef_), cpu_cv.dual_coef_, rtol=1e-8, atol=1e-9)
 
 
 # =============================================================================
@@ -645,11 +810,22 @@ def test_issue219_chi2_gamma_forwarding_and_precedence(cls, metric):
     assert_allclose(by_ctor.dual_coef_, by_dict.dual_coef_, rtol=1e-11, atol=1e-12)
     assert_allclose(by_ctor.predict(X), by_dict.predict(X), rtol=1e-11, atol=1e-12)
 
-    # 2. Constructor gamma takes precedence over kernel_params['gamma']
-    override = cls(gamma=3.5, kernel_params={"gamma": 0.1}, **base).fit(X, y)
+    # 2. Constructor gamma takes precedence over kernel_params['gamma'] without mutating user dict
+    user_kp = {"gamma": 0.1}
+    override = cls(gamma=3.5, kernel_params=user_kp, **base).fit(X, y)
+    assert user_kp == {"gamma": 0.1}
     assert_allclose(override.dual_coef_, by_dict.dual_coef_, rtol=1e-11, atol=1e-12)
 
-    # 3. gamma=None with no kernel_params defaults to gamma=1.0
+    # 3. gamma=0.0 overrides kernel_params['gamma'], and mixed-case/whitespace names work
+    zero_ctor = cls(gamma=0.0, kernel_params={"gamma": 2.0}, **base).fit(X, y)
+    zero_dict = cls(gamma=None, kernel_params={"gamma": 0.0}, **base).fit(X, y)
+    assert_allclose(zero_ctor.dual_coef_, zero_dict.dual_coef_, rtol=1e-11, atol=1e-12)
+
+    cased_base = dict(base, kernel=f" {metric.upper()} ")
+    cased = cls(gamma=3.5, **cased_base).fit(X, y)
+    assert_allclose(cased.dual_coef_, by_dict.dual_coef_, rtol=1e-11, atol=1e-12)
+
+    # 4. gamma=None with no kernel_params defaults to gamma=1.0
     default_m = cls(gamma=None, **base).fit(X, y)
     explicit_1 = cls(gamma=1.0, **base).fit(X, y)
     assert_allclose(default_m.dual_coef_, explicit_1.dual_coef_, rtol=1e-11, atol=1e-12)
@@ -668,7 +844,8 @@ def test_issue219_chi2_gamma_gpu_parity(device, metric):
 
     cpu_kr = KernelRidge(alpha=0.8, kernel=metric, gamma=3.5, device="cpu").fit(X, y)
     gpu_kr = KernelRidge(alpha=0.8, kernel=metric, gamma=3.5, device=device).fit(X, y)
-    assert_allclose(np.asarray(gpu_kr.dual_coef_), cpu_kr.dual_coef_, rtol=1e-9, atol=1e-10)
+    _assert_gpu_array(gpu_kr.dual_coef_, device)
+    assert_allclose(_to_numpy(gpu_kr.dual_coef_), cpu_kr.dual_coef_, rtol=1e-9, atol=1e-10)
 
     cpu_cv = KernelRidgeCV(alphas=[0.1, 1.0, 10.0], kernel=metric, gamma=3.5, cv=2, random_state=0, device="cpu").fit(X, y)
     gpu_cv = KernelRidgeCV(alphas=[0.1, 1.0, 10.0], kernel=metric, gamma=3.5, cv=2, random_state=0, device=device).fit(X, y)
@@ -720,7 +897,22 @@ def test_issue233_ill_scaled_fista_exhausts_budget_and_warns_while_cd_converges(
         ).fit(X, y)
     assert m_fista.n_iter_ == 50
     assert m_fista.converged_ is False
-    assert any(w.category.__name__ == "ConvergenceWarning" for w in caught)
+    conv_warnings = [w for w in caught if w.category.__name__ == "ConvergenceWarning"]
+    assert conv_warnings
+    # Warning stacklevel must point to caller code, not internal statgpu frames
+    assert os.path.basename(conv_warnings[0].filename) == os.path.basename(__file__)
+
+    # Direct public attribute mutation (m.stopping = "kkt") must be honored
+    m_mut = Lasso(
+        alpha=0.1, fit_intercept=False, solver="fista", stopping="coef_delta",
+        device="cpu", max_iter=50, tol=1e-4, compute_inference=False,
+    )
+    m_mut.stopping = "kkt"
+    with warnings.catch_warnings(record=True) as caught_mut:
+        warnings.simplefilter("always")
+        m_mut.fit(X, y)
+    assert m_mut.n_iter_ == 50 and m_mut.converged_ is False
+    assert any(w.category.__name__ == "ConvergenceWarning" for w in caught_mut)
 
 
 def test_issue233_weighted_penalty_object_max_iter_zero_and_lassocv_kkt():
@@ -784,11 +976,35 @@ def test_issue233_unsupported_stopping_combinations_raise_value_error():
         (Lasso(alpha=0.1, solver="admm", stopping="kkt", device="cpu", compute_inference=False), y),
         (LassoCV(alphas=[0.1, 0.2], cv=2, solver="admm", stopping="kkt", device="cpu", compute_inference=False), y),
         (PenalizedLinearRegression(penalty="l2", alpha=0.1, solver="fista", stopping="kkt", device="cpu", compute_inference=False), y),
+        (PenalizedLinearRegression(penalty="l2", alpha=0.1, solver="exact", stopping="bogus", device="cpu", compute_inference=False), y),
         (PenalizedLogisticRegression(penalty="l1", alpha=0.1, solver="fista", stopping="kkt", device="cpu", compute_inference=False), y_bin),
+        (PenalizedLogisticRegression(penalty="l1", alpha=0.1, solver="fista", stopping="bogus", device="cpu", compute_inference=False), y_bin),
         (Lasso(alpha=0.1, solver="fista", stopping="invalid_rule", device="cpu", compute_inference=False), y),
     ]:
         with pytest.raises(ValueError, match="stopping"):
             bad_model.fit(X, target)
+
+    # Invalid lipschitz_L (<= 0, NaN, inf, bool) and negative max_iter must raise ValueError
+    for bad_L in (0.0, -1.0, np.nan, np.inf, True, np.array(True), "1.0"):
+        m_bad_L = Lasso(
+            alpha=0.1, solver="fista", stopping="kkt", lipschitz_L=bad_L,
+            device="cpu", compute_inference=False,
+        )
+        with pytest.raises(ValueError, match="lipschitz_L"):
+            m_bad_L.fit(X, y)
+
+    with pytest.raises(ValueError, match="max_iter"):
+        Lasso(alpha=0.1, solver="fista", stopping="kkt", max_iter=-1, device="cpu", compute_inference=False).fit(X, y)
+
+    # converged_ is cleared when refitting onto a non-FISTA/CD path (e.g., exact L2 or ADMM)
+    m_refit = PenalizedLinearRegression(
+        penalty="l1", alpha=0.1, solver="fista", stopping="kkt",
+        device="cpu", compute_inference=False,
+    ).fit(X, y)
+    assert m_refit.converged_ is True
+    m_refit.set_params(penalty="l2", solver="exact", stopping="coef_delta")
+    m_refit.fit(X, y)
+    assert not hasattr(m_refit, "converged_")
 
 
 @pytest.mark.gpu
@@ -801,6 +1017,7 @@ def test_issue233_gpu_fista_kkt_stopping(device):
     rng = np.random.default_rng(2333)
     X = rng.normal(size=(120, 4))
     y = 0.5 + X @ np.array([1.5, -0.8, 0.0, 0.4]) + rng.normal(scale=0.3, size=120)
+    w = rng.uniform(0.5, 2.0, size=120)
 
     tol = 1e-6
     for cls, kw in ((Lasso, {}), (ElasticNet, {"l1_ratio": 0.5})):
@@ -811,6 +1028,21 @@ def test_issue233_gpu_fista_kkt_stopping(device):
         assert model.converged_ is True
         ratio = kw.get("l1_ratio", 1.0)
         assert _kkt_residual(X, y, model.coef_, model.intercept_, 0.1, ratio) <= tol + 1e-9
+
+    # Weighted GPU FISTA with stopping='kkt'
+    m_w = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, solver="fista", stopping="kkt",
+        device=device, max_iter=4000, tol=tol, compute_inference=False,
+    ).fit(X, y, sample_weight=w)
+    assert m_w.converged_ is True
+    assert _kkt_residual(X, y, m_w.coef_, m_w.intercept_, 0.1, 0.5, w) <= tol + 1e-9
+
+    # GPU coef_delta checks the final iteration even when max_iter % 5 != 0
+    m_small = Lasso(
+        alpha=100.0, solver="fista", stopping="coef_delta",
+        device=device, max_iter=2, tol=1e-4, compute_inference=False,
+    ).fit(X, y)
+    assert m_small.converged_ is True
 
     # Ill-scaled diagonal fixture exhausts finite budget and warns on GPU too
     X_ill = np.diag([1000.0, 1.0])
@@ -831,7 +1063,14 @@ def test_issue233_gpu_fista_kkt_stopping(device):
 # =============================================================================
 
 
-@pytest.mark.parametrize("bad_rho", [0, 0.0, -1.0, np.nan, np.inf, -np.inf, True, False, np.bool_(True), "1.0"])
+@pytest.mark.parametrize(
+    "bad_rho",
+    [
+        0, 0.0, -1.0, np.nan, np.inf, -np.inf,
+        True, False, np.bool_(True), np.array(True), np.array([True]),
+        "1.0", np.array("1.0"), np.array([1.0]), bytearray(b"1.0"), 1.0 + 0j,
+    ],
+)
 def test_issue234_invalid_admm_rho_rejected_everywhere(bad_rho):
     with pytest.raises(ValueError, match="admm_rho"):
         Lasso(admm_rho=bad_rho, device="cpu", compute_inference=False)
@@ -844,6 +1083,25 @@ def test_issue234_invalid_admm_rho_rejected_everywhere(bad_rho):
 
     with pytest.raises(ValueError, match="rho"):
         admm_solver(get_loss("squared_error"), L1Penalty(0.1), X, y, rho=bad_rho)
+
+    # set_params rejects invalid admm_rho immediately; direct attribute mutation rejects at fit()
+    m_set = Lasso(solver="admm", admm_rho=1.0, device="cpu", compute_inference=False)
+    with pytest.raises(ValueError, match="admm_rho"):
+        m_set.set_params(admm_rho=bad_rho)
+
+    m_mut = Lasso(solver="admm", admm_rho=1.0, device="cpu", compute_inference=False)
+    m_mut.admm_rho = bad_rho
+    with pytest.raises(ValueError, match="admm_rho"):
+        m_mut.fit(X, y)
+
+    lcv_set = LassoCV(alphas=[0.1, 0.2], cv=2, solver="admm", admm_rho=1.0, device="cpu", compute_inference=False)
+    with pytest.raises(ValueError, match="admm_rho"):
+        lcv_set.set_params(admm_rho=bad_rho)
+
+    lcv_mut = LassoCV(alphas=[0.1, 0.2], cv=2, solver="admm", admm_rho=1.0, device="cpu", compute_inference=False)
+    lcv_mut.admm_rho = bad_rho
+    with pytest.raises(ValueError, match="admm_rho"):
+        lcv_mut.fit(X, y)
 
 
 @pytest.mark.parametrize("rho", [0.1, 2.5, 10.0])
@@ -872,10 +1130,12 @@ def test_issue234_admm_rho_forwarded_and_reaches_optimum(monkeypatch, rho):
     assert _kkt_residual(X, y, m_cloned.coef_, m_cloned.intercept_, 0.1, 1.0) < 1e-6
 
     lcv = LassoCV(
-        alphas=[0.05, 0.2], cv=2, solver="admm", admm_rho=rho,
+        alphas=[0.05, 0.2], cv=2, solver="admm", admm_rho=1.0,
         device="cpu", max_iter=3000, tol=1e-9, random_state=4,
         compute_inference=False,
-    ).fit(X, y)
+    )
+    lcv.admm_rho = rho
+    lcv.fit(X, y)
     assert seen_rhos[-1] == rho
     assert _kkt_residual(X, y, lcv.coef_, lcv.intercept_, lcv.alpha_, 1.0) < 1e-6
 
@@ -930,8 +1190,8 @@ def test_issue184_kde_confidence_level_rejected_before_fit(monkeypatch, level, r
             kde_bootstrap_confidence_interval(x, grid, confidence_level=level, n_resamples=10, backend="numpy")
 
 
-@pytest.mark.parametrize("level", [0.95, np.float64(0.9), 1e-6, 1.0 - 1e-6])
-def test_issue184_kde_valid_confidence_levels_cpu_and_torch_cpu(level):
+@pytest.mark.parametrize("level", [0.95, np.float64(0.9), np.float32(0.95), 1e-6, 1.0 - 1e-6])
+def test_issue184_kde_valid_confidence_levels_numpy(level):
     rng = np.random.default_rng(184)
     x = rng.normal(size=60)
     grid = np.linspace(-2.0, 2.0, 15)
@@ -944,6 +1204,19 @@ def test_issue184_kde_valid_confidence_levels_cpu_and_torch_cpu(level):
     )
     assert np.isfinite(res_b.lower).all() and np.isfinite(res_b.upper).all()
     assert np.all(res_b.upper >= res_b.lower)
+
+
+@pytest.mark.parametrize("level", [0.95, np.float32(0.95)])
+def test_issue184_kde_valid_confidence_levels_torch_cpu(level):
+    torch = pytest.importorskip("torch")
+    rng = np.random.default_rng(184)
+    xt = torch.tensor(rng.normal(size=60), dtype=torch.float64)
+    gt = torch.tensor(np.linspace(-2.0, 2.0, 15), dtype=torch.float64)
+    with pytest.raises(ValueError, match="confidence_level"):
+        kde_confidence_interval(xt, gt, confidence_level=torch.tensor(True), backend="torch")
+    res_t = kde_confidence_interval(xt, gt, confidence_level=level, method="normal", backend="torch")
+    assert np.isfinite(res_t.lower).all() and np.isfinite(res_t.upper).all()
+    assert np.all(res_t.upper >= res_t.lower)
 
 
 @pytest.mark.gpu
@@ -996,7 +1269,7 @@ def test_issue210_estimator_adjust_pvalues_validates_alpha_before_casting(monkey
         est.adjust_pvalues(pvalues=np.array([0.01, 0.2]), alpha=alpha)
 
 
-def test_issue210_multiple_testing_axis_scalar_and_torch_cpu():
+def test_issue210_multiple_testing_axis_and_scalar_numpy():
     pvals_2d = np.array([[0.001, 0.04, 0.5], [0.2, 0.02, 0.9]])
     with pytest.raises(ValueError, match="alpha"):
         adjust_pvalues(pvals_2d, method="bh", alpha=np.nan, axis=1, backend="numpy")
@@ -1006,10 +1279,13 @@ def test_issue210_multiple_testing_axis_scalar_and_torch_cpu():
     reject, adj = adjust_pvalues(pvals_2d, method="bh", alpha=0.05, axis=1, backend="numpy")
     assert adj.shape == pvals_2d.shape and reject.shape == pvals_2d.shape
 
+
+def test_issue210_multiple_testing_torch_cpu():
     torch = pytest.importorskip("torch")
     t_p = torch.tensor([0.01, 0.04, 0.5], dtype=torch.float64)
-    with pytest.raises(ValueError, match="alpha"):
-        adjust_pvalues(t_p, method="bh", alpha=np.nan, backend="torch")
+    for bad_a in (np.nan, torch.tensor(float("nan")), torch.tensor(True)):
+        with pytest.raises(ValueError, match="alpha"):
+            adjust_pvalues(t_p, method="bh", alpha=bad_a, backend="torch")
     rej_t, adj_t = adjust_pvalues(t_p, method="bh", alpha=0.05, backend="torch")
     assert tuple(adj_t.shape) == (3,) and tuple(rej_t.shape) == (3,)
 
@@ -1071,6 +1347,18 @@ def test_issue235_knockoff_threshold_helper_rejects_invalid_q(q):
     W = np.array([3.0, -1.0, 2.0, 0.5])
     with pytest.raises(ValueError, match=r"q must be finite and strictly between 0 and 1"):
         _knockoff_utils._knockoff_threshold_and_path(W, q=q, offset=1)
+
+
+def test_issue235_knockoff_selectors_validate_q_before_input_finiteness():
+    X, y, Xk = _centered_knockoff_pair()
+    X_nan = X.copy()
+    X_nan[0, 0] = np.nan
+    for sel in (
+        KnockoffSelector(knockoff_type="fixed_x", q=np.nan, backend="numpy"),
+        FixedXKnockoffSelector(q=np.nan, backend="numpy"),
+    ):
+        with pytest.raises(ValueError, match=r"q must be finite and strictly between 0 and 1"):
+            sel.fit(X_nan, y, Xk=Xk)
 
 
 def test_issue235_knockoff_torch_cpu_invalid_q_rejected():

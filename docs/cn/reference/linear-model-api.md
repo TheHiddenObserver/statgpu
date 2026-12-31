@@ -143,7 +143,7 @@ Lasso(alpha=1.0, fit_intercept=True, max_iter=1000, tol=0.0001, stopping='coef_d
 
 | 结果 | 形状与含义 |
 |---|---|
-| `coef_`、`intercept_`、`n_iter_` | 惩罚预测斜率 `(p,)`、标量截距（无截距时为零）、迭代次数；均不能证明 KKT 最优性。 |
+| `coef_`、`intercept_`、`n_iter_`、`converged_` | 惩罚预测斜率 `(p,)`、标量截距（无截距时为零）、迭代次数，以及（直接 FISTA/FISTA-BB/坐标下降拟合公布的）布尔收敛标记 `converged_`（在 `stopping="kkt"` 下为 `True` 表示满足 KKT 容差；不公布该标记的求解器无此属性）。 |
 | `_params`、`_bse`、`_tvalues` / `_zvalues`、`_pvalues`、`_conf_int` | 推断成功后向量为 `(k,)`，区间为 `(k,2)`。有截距时第 0 行是报告截距，其后为斜率；无截距时每行均按特征顺序对应斜率。未计算推断时可能为 `None`。`_params` 可能是去偏或活跃集重拟合参数，不是惩罚预测参数。 |
 | `_inference_result` | 包含 `params`、`bse`、`statistic`、`pvalues`、`conf_int`、`method`、`distribution`、`metadata`；据此判断实际程序与目标。 |
 | `nodewise_alpha_` | 多特征去偏推断成功后解析出的逐节点惩罚；单特征或其他推断路径为 `None`。 |
@@ -202,7 +202,7 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 | `predict(X,return_cpu=True)` | `(m,)` 预测；即使 GPU 拟合，默认也返回 NumPy。`False` 保留拟合所用 NumPy/CuPy/Torch 后端。 |
 | `score(X,y,sample_weight=None)` | Python 浮点 R²；可选评价权重用于加权均值与残差和，不自动沿用训练权重。须自行检查权重有限、非负、长度为 m 且总和为正：当前路径接受负权重，可能返回大于 1 的无效 R²。使用展平的 y，并把评价 y/权重放在 NumPy/主机上；此平方损失评分路径不提供 GPU 原生响应转换。 |
 | `summary()` | 打印系数/推断报告并返回 `None`；要求开启且成功完成推断。 |
-| `coef_`、`intercept_`、`n_iter_` | 惩罚预测斜率 `(p,)`、标量截距、迭代次数。达到迭代上限不代表已收敛。 |
+| `coef_`、`intercept_`、`n_iter_`、`converged_` | 惩罚预测斜率 `(p,)`、标量截距、迭代次数，以及（直接 FISTA/FISTA-BB/坐标下降拟合公布的）布尔收敛标记 `converged_`。 |
 | `_params`、`_bse`、`_tvalues`、`_zvalues`、`_pvalues`、`_conf_int` | 报告参数及不确定性，不一定等于预测系数。通常为 `(k,)`，区间为 `(k,2)`，截距优先；具体可用项依推断方法而定。 |
 | `_inference_result`、`nodewise_alpha_` | 结构化结果（`params`、`bse`、`statistic`、`pvalues`、`conf_int`、`method`、`distribution`、`metadata`）与多特征时实际使用的逐节点调参值。 |
 | `inference_requested_method_`、`inference_resolved_method_`、`inference_method_`、`inference_target_`、`penalty_conditioning_`、`penalty_selection_adjusted_` | 去偏和 bootstrap 推断会记录公开的方法/目标字段。当前 `post_selection_ols` 即使推断成功，`inference_method_` 与 `inference_target_` 也可能仍为 `None`；应读取 `_inference_result.method` 和 `_inference_result.metadata`。这些属于报告属性，不是构造参数。 |
@@ -766,7 +766,7 @@ NumPy `(m,)`。`score(X,y)` 返回不加权 R²，不接受权重参数；如需
 `alpha_` 按平均验证 MSE 的最小值选择，`best_score_` 是该值的**相反数**，
 不是正损失或最终模型 R²。a 个 alpha、f 折时，`alphas_`/`mean_mse_` 为 `(a,)`，
 `cv_results_` 只含 `(a,f)` 的 `mse_path`，没有 `cv_results_["mean_mse"]`。
-`coef_` `(p,)`、标量 `intercept_`、`n_iter_` 和 `estimator_` 描述全数据重拟合。
+`coef_` `(p,)`、标量 `intercept_`、`n_iter_`、`converged_`（当 `estimator_` 公布该属性时透传）与 `estimator_` 描述全数据重拟合。
 推断应从 `estimator_` 读取，以已选 alpha 为条件，不校正调参不确定性。
 `mse_path_` 也暴露 `(a,f)` 损失数组；`cv_solver_` 记录实际验证算法，
 `solver` 只控制最终 Lasso。`nodewise_alpha_` 在适用时暴露最终精度矩阵调参。

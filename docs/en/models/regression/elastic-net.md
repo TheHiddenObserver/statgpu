@@ -148,12 +148,14 @@ beta = soft_threshold(beta_tilde, alpha * l1_ratio * step) / (
 )
 ```
 
+<a id="convergence-checks-and-the-stopping-limitation"></a>
+
 ### Convergence checks and the stopping option
 
 Direct `ElasticNet` fits honor both `stopping="coef_delta"` (default) and
 `stopping="kkt"` across CPU FISTA, CPU coordinate descent, and GPU FISTA (for
 all `l1_ratio` in `[0, 1]`). Under `stopping="kkt"`, the solver checks the
-exact Elastic Net KKT subgradient violation against `tol`, sets `converged_`
+exact Elastic Net KKT subgradient residual against `tol`, sets `converged_`
 (`True` when satisfied, `False` when `max_iter` is reached first), and emits
 `ConvergenceWarning` on budget exhaustion. Unsupported solvers (such as
 `solver="admm"`) reject `stopping="kkt"` with `ValueError`. Ill-scaled
@@ -180,8 +182,8 @@ validity. The separate Lasso CV/path helper has its own stopping logic.
 | `compute_inference` | `False` | Compute post-fit coefficient inference |
 | `inference_method` | `"debiased"` | `"debiased"`, `"post_selection_ols"`, or `"bootstrap"`; deprecated `cpu_ols`/`gpu_ols` aliases remain temporarily accepted |
 | `nodewise_alpha` | `None` | Node-wise Lasso penalty for `debiased` inference. Explicit positive values override the standardized design-side automatic rule. |
-| `cov_type` | `"nonrobust"` | Covariance convention where applicable |
-| `hac_maxlags` | `None` | HAC lag count where supported |
+| `cov_type` | `"nonrobust"` | Covariance convention: `debiased` and `bootstrap` require `"nonrobust"` (HC/HAC raises `NotImplementedError`); `post_selection_ols` supports `nonrobust`, HC0–HC3, and HAC |
+| `hac_maxlags` | `None` | Nonnegative HAC lag count for `post_selection_ols`; raises `NotImplementedError` when passed to `debiased` inference |
 
 The public wrapper does not accept separate `backend`, `warm_start`, or `random_state` constructor parameters. Backend selection is controlled by `device`; starting coefficients can be supplied through `fit(initial_coef=...)`, subject to the reuse limitation described above.
 
@@ -206,8 +208,8 @@ high-dimensional inference assumptions.
 | `compute_inference` | `False` | Enable post-fit coefficient inference |
 | `inference_method` | `"debiased"` | `"debiased"`, `"post_selection_ols"`, or `"bootstrap"` |
 | `nodewise_alpha` | `None` | Node-wise precision tuning for `debiased`; explicit positive scalar or standardized design-side automatic rule |
-| `cov_type` | `"nonrobust"` | Covariance convention where applicable |
-| `hac_maxlags` | `None` | HAC lag count where the selected inference method supports HAC |
+| `cov_type` | `"nonrobust"` | Covariance convention: `debiased` and `bootstrap` require `"nonrobust"` (HC/HAC raises `NotImplementedError`); `post_selection_ols` supports `nonrobust`, HC0–HC3, and HAC |
+| `hac_maxlags` | `None` | Nonnegative HAC lag count for `post_selection_ols`; raises `NotImplementedError` with `debiased` inference |
 
 `nodewise_alpha` is separate from the main Elastic Net `alpha`: it never changes the penalized prediction fit. When omitted, statgpu standardizes the already centered/weighted working design and uses
 
@@ -326,6 +328,7 @@ After fitting, the following attributes are available:
 | `coef_` | Estimated penalized coefficients used for prediction |
 | `intercept_` | Penalized fitted intercept used for prediction |
 | `n_iter_` | Number of iterations performed; reaching the budget does not establish convergence |
+| `converged_` | Boolean convergence flag published by direct FISTA/FISTA-BB/coordinate-descent fits (`True` when the configured `stopping` rule was met, `False` if `max_iter` was exhausted); absent for solvers that do not publish it |
 | `nodewise_alpha_` | Resolved node-wise tuning after successful multi-feature `debiased` inference; otherwise `None` |
 | `_params` | Inference/reporting parameter vector when inference succeeds; for `debiased`, contains the coherent debiased intercept plus debiased slopes; for `post_selection_ols`, contains the active-set OLS/WLS refit embedded in the full parameter layout |
 | `_inference_result` | Structured inference result and numerical-backend / node-wise tuning metadata |

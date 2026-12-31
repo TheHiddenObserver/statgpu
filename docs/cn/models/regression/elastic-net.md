@@ -145,11 +145,13 @@ beta = soft_threshold(beta_tilde, alpha * l1_ratio * step) / (
 )
 ```
 
+<a id="收敛检查与停止选项限制"></a>
+
 ### 收敛检查与停止选项
 
 直接 `ElasticNet` 拟合（所有 `[0, 1]` 内的 `l1_ratio`）在 CPU FISTA、CPU 坐标下降和
 GPU FISTA 上均支持 `stopping="coef_delta"`（默认）与 `stopping="kkt"`。使用
-`stopping="kkt"` 时，求解器会计算精确的 Elastic Net KKT 次梯度违反量并与 `tol` 比较，
+`stopping="kkt"` 时，求解器会计算精确的 Elastic Net KKT 残差并与 `tol` 比较，
 记录 `converged_`（达标为 `True`，耗尽 `max_iter` 为 `False`），并在耗尽迭代预算时发出
 `ConvergenceWarning`。对不支持的求解器（例如 `solver="admm"`），请求 `stopping="kkt"`
 会明确抛出 `ValueError`。特征尺度悬殊仍会减慢近端算法收敛：应使用训练数据缩放特征并检查
@@ -174,8 +176,8 @@ GPU FISTA 上均支持 `stopping="coef_delta"`（默认）与 `stopping="kkt"`�
 | `compute_inference` | `False` | 计算拟合后系数推断 |
 | `inference_method` | `"debiased"` | `"debiased"`、`"post_selection_ols"` 或 `"bootstrap"`；`cpu_ols` / `gpu_ols` 暂时作为弃用别名接受 |
 | `nodewise_alpha` | `None` | 纠偏推断中逐节点 Lasso 的惩罚强度；可显式指定正数；省略时，根据标准化后的设计矩阵自动确定 |
-| `cov_type` | `"nonrobust"` | 适用方法中的协方差约定 |
-| `hac_maxlags` | `None` | 支持 HAC 时使用的滞后阶数 |
+| `cov_type` | `"nonrobust"` | 协方差约定：`debiased` 与 `bootstrap` 仅支持 `"nonrobust"`（请求 HC/HAC 抛出 `NotImplementedError`）；`post_selection_ols` 支持 `nonrobust`、HC0–HC3 与 HAC |
+| `hac_maxlags` | `None` | `post_selection_ols` 的非负 HAC 滞后阶数；与 `debiased` 组合时抛出 `NotImplementedError` |
 
 公开接口不单独提供 `backend`、`warm_start` 或 `random_state` 构造参数。计算后端由 `device` 控制；可通过 `fit(initial_coef=...)` 提供初始系数，但需注意前面说明的重复拟合限制。
 
@@ -196,8 +198,8 @@ Lasso”指依次把每一列特征当作临时响应，用其余特征预测它
 | `compute_inference` | `False` | 启用拟合后系数推断 |
 | `inference_method` | `"debiased"` | `"debiased"`、`"post_selection_ols"` 或 `"bootstrap"` |
 | `nodewise_alpha` | `None` | `debiased` 的逐节点精度矩阵调参；可显式指定正数；省略时，根据标准化后的设计矩阵自动确定 |
-| `cov_type` | `"nonrobust"` | 在相应推断方法中使用的协方差约定 |
-| `hac_maxlags` | `None` | 所选方法支持 HAC 时使用的滞后阶数 |
+| `cov_type` | `"nonrobust"` | 协方差约定：`debiased` 与 `bootstrap` 仅支持 `"nonrobust"`（请求 HC/HAC 抛出 `NotImplementedError`）；`post_selection_ols` 支持 `nonrobust`、HC0–HC3 与 HAC |
+| `hac_maxlags` | `None` | `post_selection_ols` 的非负 HAC 滞后阶数；与 `debiased` 组合时抛出 `NotImplementedError` |
 
 `nodewise_alpha` 与主模型 `alpha` 完全不同：它只影响纠偏推断中的近似精度矩阵，不改变惩罚预测拟合。省略时，statgpu 对已经完成中心化/加权处理的工作设计矩阵进行标准化，并采用
 
@@ -315,6 +317,7 @@ print("Weighted training R2:", round(weighted_r2, 3))
 | `coef_` | 用于预测的惩罚拟合系数 |
 | `intercept_` | 用于预测的惩罚拟合截距 |
 | `n_iter_` | 实际执行的迭代次数；达到预算上限不代表已收敛 |
+| `converged_` | 直接 FISTA/FISTA-BB/坐标下降拟合公布的布尔收敛标记（满足所选 `stopping` 准则为 `True`，耗尽 `max_iter` 为 `False`）；不公布该标记的求解器无此属性 |
 | `nodewise_alpha_` | 多特征 `debiased` 推断成功后解析出的逐节点调参值；其他情况为 `None` |
 | `_params` | 推断成功时用于报告的参数向量；`debiased` 下包含相互一致的纠偏截距与纠偏斜率；`post_selection_ols` 下保存按完整参数布局嵌入的活跃集 OLS/WLS 重拟合结果 |
 | `_inference_result` | 结构化推断结果，以及数值后端和逐节点调参的元数据 |

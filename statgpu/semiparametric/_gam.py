@@ -256,10 +256,11 @@ class GAM(BaseEstimator):
         y : array-like, shape (n_samples,) or (n_samples, 1)
             Finite continuous response. A single column is flattened.
         sample_weight : None, default=None
-            Not supported; passing a non-None value raises
-            ``NotImplementedError``. Only unweighted penalized least-squares
-            fitting is implemented. Unknown keyword arguments raise
-            ``TypeError``.
+            Not supported; passing a finite non-None value raises
+            ``NotImplementedError`` (non-finite values are rejected earlier with
+            ``ValueError`` by ``BaseEstimator``'s finite-input guard). Only
+            unweighted penalized least-squares fitting is implemented. Unknown
+            keyword arguments raise ``TypeError``.
 
         Returns
         -------

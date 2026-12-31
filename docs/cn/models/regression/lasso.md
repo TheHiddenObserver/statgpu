@@ -103,7 +103,9 @@ print("Test R2:", round(model.score(X_test, y_test), 3))
 - 需要不确定性结果时，应主动选择推断方法。同一数据上的调参和变量选择
   会引入额外不确定性，下文方法不会自动消除它，详见[交叉验证](../../guides/cross-validation.md)。
 
-## 求解器与当前控制参数限制
+<a id="求解器与当前控制参数限制"></a>
+
+## 求解器与收敛控制
 
 `solver` 选择算法，`device` 选择执行位置。CPU 坐标下降使用
 `solver="coordinate_descent"`；受支持的 CPU/GPU 近端拟合可使用 `solver="fista"`。
@@ -112,9 +114,9 @@ print("Test R2:", round(model.score(X_test, y_test), 3))
 直接稀疏高斯拟合在 CPU FISTA、CPU 坐标下降与 GPU FISTA 上均同时支持
 `stopping="coef_delta"`（默认）与 `stopping="kkt"`：
 
-- `stopping="coef_delta"` 检查系数变化（CPU FISTA/坐标下降检查系数绝对变化和，
-  GPU FISTA 检查迭代步长范数）。
-- `stopping="kkt"` 按平均损失 L1/L2 目标计算精确 KKT 次梯度违反量并与 `tol` 比较，
+- `stopping="coef_delta"` 检查系数 L1 变化（系数绝对变化之和；CPU FISTA/坐标下降
+  每轮检查，GPU FISTA 每 5 轮及最后一轮检查）。
+- `stopping="kkt"` 按平均损失 L1/L2 目标计算精确 KKT 残差并与 `tol` 比较，
   更新 `converged_`（满足容差为 `True`，耗尽 `max_iter` 仍未满足为 `False`），
   并在耗尽预算时发出 `ConvergenceWarning`。
 - 对不支持 KKT 停止的直接求解器（例如以原始/对偶残差停止的 `solver="admm"`），
@@ -326,7 +328,7 @@ print(ci_marginal.shape, ci_simul.shape)
 
 ## 输出
 
-- 惩罚预测拟合：`intercept_`、`coef_`、`n_iter_`；
+- 惩罚预测拟合：`intercept_`、`coef_`、`n_iter_`，以及 `converged_`（直接 FISTA/FISTA-BB/坐标下降拟合公布的布尔收敛标记；其他求解器无此属性）；
 - 推断（启用时）：`_params`、`_bse`、`_tvalues` / `_zvalues`、`_pvalues`、`_conf_int`、`_inference_result`；
 - 成功的多特征 `debiased` 推断：`nodewise_alpha_` 记录实际采用的逐节点调参值；
 - `post_selection_ols`：`coef_` 仍是惩罚系数，`_params` 保存嵌入完整参数布局的活跃集 OLS/WLS 重拟合结果；

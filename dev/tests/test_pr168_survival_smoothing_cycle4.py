@@ -72,7 +72,10 @@ def test_natural_boundary_warning_is_scale_specific_and_not_a_repair_claim(langu
         assert "每个训练折内学习节点" in text
     gam = (ROOT / f"docs/{language}/models/nonparametric/semiparametric.md").read_text()
     assert "X[:1]" in gam
-    assert "TypeError" not in gam
+    # Keep the obsolete Torch 1D-query TypeError workaround out of the predict
+    # guidance, while allowing GAM.fit's contract that unknown fit kwargs raise TypeError.
+    predict_section = gam.split("X[:1]", 1)[0].rsplit("##", 1)[-1] + gam.split("X[:1]", 1)[1].split("\n## ", 1)[0]
+    assert "TypeError" not in predict_section
 
 
 def test_runtime_help_matches_documented_restrictions_and_result_scope():

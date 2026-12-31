@@ -304,7 +304,6 @@ class PenalizedGeneralizedLinearModel(
         self.coef_ = None
         self.intercept_ = None
         self.n_iter_ = 0
-        self.converged_ = None
         self._X_design = None
         self._y = None
         self._resid = None

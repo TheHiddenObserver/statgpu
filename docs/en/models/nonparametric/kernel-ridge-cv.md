@@ -59,6 +59,12 @@ $$
 
 This avoids a new linear solve for every candidate. Each fit uses the
 [summed-loss kernel-ridge objective](kernel-ridge.md#from-similarity-to-the-fitted-function).
+When `sample_weight` is supplied to `fit`, each fold solves the weighted RKHS
+system on positive-weight training rows, evaluates weighted validation MSE and
+R-squared on positive-weight validation rows (requiring strictly positive total
+weight in every training and validation fold), scales the automatic alpha grid
+by the weighted kernel spectrum, and refits the final `estimator_` with the
+full weights.
 
 <a id="example"></a>
 <a id="kernel-cv-workflow"></a>
@@ -262,8 +268,9 @@ outer training rows and reused unchanged on the 40 test rows.
 Cross-validation does not provide coefficient inference or confidence intervals.
 `fit(X, y, sample_weight=None)` accepts optional finite nonnegative observation
 weights matching `KernelRidge`'s summed-loss objective (each training and
-validation fold must have strictly positive total weight); `score` remains
-unweighted unless you evaluate `estimator_` directly. Constructor `gamma`
+validation fold must have strictly positive total weight); `score(X, y)` (and
+`estimator_.score(X, y)`) remain unweighted R-squared—compute a weighted metric
+from `predict(X)` if needed. Constructor `gamma`
 applies to chi-squared (`"chi2"` / `"chi-squared"`) kernels as well as RBF,
 Laplacian, polynomial, and sigmoid kernels.
 The [KernelRidge precautions](kernel-ridge.md#numerical-and-practical-precautions)

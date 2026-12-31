@@ -4,6 +4,7 @@ Kernel Ridge Regression with GPU acceleration.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Optional, Union
 
 import numpy as np
@@ -11,7 +12,6 @@ import numpy as np
 from statgpu._base import BaseEstimator
 from statgpu._config import Device
 from statgpu.backends import (
-    _LINALG_ERRORS,
     _to_float_scalar,
     _to_numpy,
     _torch_dev,
@@ -55,40 +55,121 @@ def _collect_kernel_params(kernel, gamma, degree, coef0, kernel_params):
     return params
 
 
-def _is_bool_array_like(value) -> bool:
-    if isinstance(value, (bool, np.bool_)):
+def _is_invalid_weight_dtype(value) -> bool:
+    if isinstance(value, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
         return True
     dtype = getattr(value, "dtype", None)
     if dtype is not None:
-        if getattr(dtype, "kind", None) == "b":
-            return True
-        if str(dtype).endswith("bool"):
-            return True
-        return False
+        kind = getattr(dtype, "kind", None)
+        if kind is not None:
+            if kind in ("b", "U", "S", "c"):
+                return True
+            if kind == "O":
+                for elem in np.asarray(value).ravel():
+                    if isinstance(
+                        elem,
+                        (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating),
+                    ):
+                        return True
+            return False
+        dtype_str = str(dtype).lower()
+        return "bool" in dtype_str or "complex" in dtype_str
     if _cupy_dev(value) is not None or _torch_dev(value) is not None:
         return False
     try:
         arr = np.asarray(value)
     except Exception:
         return False
-    return arr.dtype.kind == "b"
+    if arr.dtype.kind in ("b", "U", "S", "c"):
+        return True
+    if arr.dtype.kind == "O":
+        for elem in arr.ravel():
+            if isinstance(
+                elem,
+                (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating),
+            ):
+                return True
+    return False
 
 
-def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn):
+def _align_to_reference_device(arr, ref_arr, xp, backend_name: str):
+    """Ensure ``arr`` resides on the exact same device as ``ref_arr``."""
+    if backend_name == "torch":
+        ref_dev = getattr(ref_arr, "device", None)
+        arr_dev = getattr(arr, "device", None)
+        if ref_dev is not None and arr_dev is not None and arr_dev != ref_dev:
+            return arr.to(device=ref_dev)
+        return arr
+    if backend_name == "cupy":
+        ref_dev = getattr(ref_arr, "device", None)
+        arr_dev = getattr(arr, "device", None)
+        if ref_dev is not None and arr_dev is not None and int(arr_dev.id) != int(ref_dev.id):
+            with ref_dev:
+                return xp.asarray(arr, dtype=arr.dtype)
+        return arr
+    return arr
+
+
+def _device_context(arr, backend_name: str):
+    if backend_name == "cupy":
+        dev = getattr(arr, "device", None)
+        if dev is not None:
+            return dev
+    return nullcontext()
+
+
+def _linalg_solve_context(xp):
+    if getattr(xp, "__name__", "") == "cupy":
+        try:
+            import cupyx
+
+            return cupyx.errstate(linalg="raise")
+        except Exception:
+            return nullcontext()
+    return nullcontext()
+
+
+def _solve_with_jitter(K_reg, rhs, diagonal_scale: float, eye, xp):
+    """Solve ``K_reg @ x = rhs`` with diagonal jitter escalation on singularity."""
+    xp_linalg_err = getattr(getattr(xp, "linalg", None), "LinAlgError", np.linalg.LinAlgError)
+    linalg_errors = (
+        (np.linalg.LinAlgError,)
+        if xp_linalg_err is np.linalg.LinAlgError
+        else (np.linalg.LinAlgError, xp_linalg_err)
+    )
+    with _linalg_solve_context(xp):
+        try:
+            return xp.linalg.solve(K_reg, rhs)
+        except linalg_errors:
+            jitter = max(float(diagonal_scale), 1.0) * 1e-10
+            for _ in range(6):
+                try:
+                    return xp.linalg.solve(K_reg + jitter * eye, rhs)
+                except linalg_errors:
+                    jitter *= 10.0
+            raise ValueError(
+                "KernelRidge: regularized kernel matrix is singular even "
+                "after jitter escalation. Try increasing alpha."
+            )
+
+
+def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn, ref_arr=None, backend_name: str = "numpy"):
     """Validate 1D finite non-negative sample weights with positive sum."""
-    if _is_bool_array_like(sample_weight):
+    if _is_invalid_weight_dtype(sample_weight):
         raise ValueError("sample_weight must be a 1D finite non-negative numeric array")
     _require_real_array(sample_weight, "sample_weight")
     try:
         w_raw = to_array_fn(sample_weight)
+        if _is_invalid_weight_dtype(w_raw):
+            raise ValueError("sample_weight must be a 1D finite non-negative numeric array")
+        _require_real_array(w_raw, "sample_weight")
+        w = xp_astype(w_raw, xp.float64, xp)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             "sample_weight must be a 1D finite non-negative numeric array"
         ) from exc
-    if _is_bool_array_like(w_raw):
-        raise ValueError("sample_weight must be a 1D finite non-negative numeric array")
-    _require_real_array(w_raw, "sample_weight")
-    w = xp_astype(w_raw, xp.float64, xp)
+    if ref_arr is not None:
+        w = _align_to_reference_device(w, ref_arr, xp, backend_name)
     if getattr(w, "ndim", None) != 1 or int(w.shape[0]) != int(n_samples):
         raise ValueError(f"sample_weight must be one-dimensional with length {n_samples}")
     if not bool(_to_float_scalar(xp.all(xp.isfinite(w)))):
@@ -104,12 +185,14 @@ def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn):
 class KernelRidge(BaseEstimator):
     r"""Kernel Ridge Regression.
 
-    Solves the dual problem:
+    Solves the summed-loss RKHS problem:
 
     .. math::
-        \boldsymbol{\alpha} = (K + \alpha I)^{-1} \mathbf{y}
+        \min_{f \in \mathcal{H}} \sum_{i=1}^{n} w_i (y_i - f(x_i))^2 + \alpha \|f\|_{\mathcal{H}}^2
 
-    where :math:`K` is the kernel matrix of the training data.  Predictions
+    which reduces to :math:`\boldsymbol{\alpha} = (K + \alpha I)^{-1} \mathbf{y}`
+    when ``sample_weight=None`` (:math:`w_i = 1`), and excludes zero-weight rows
+    from the weighted dual system when ``sample_weight`` is supplied. Predictions
     are computed as :math:`\hat{y} = K_{\text{test}} \boldsymbol{\alpha}`.
 
     Parameters
@@ -193,6 +276,20 @@ class KernelRidge(BaseEstimator):
         when ``sample_weight=None``. Zero-weight rows are excluded from the
         weighted linear system and receive zero dual coefficients; scaling all
         weights by ``s > 0`` is equivalent to scaling ``alpha`` by ``1 / s``.
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Finite real training features.
+        y : array-like of shape (n_samples,) or (n_samples, n_targets)
+            Finite real target values.
+        sample_weight : array-like of shape (n_samples,), optional
+            Finite non-negative observation weights with positive sum.
+
+        Returns
+        -------
+        self : KernelRidge
+            Fitted estimator.
         """
         alpha = float(self.alpha)
         if not np.isfinite(alpha) or alpha < 0:
@@ -208,71 +305,54 @@ class KernelRidge(BaseEstimator):
         if X_arr.ndim != 2 or X_arr.shape[0] == 0 or X_arr.shape[1] == 0:
             raise ValueError("X must be a non-empty two-dimensional array")
 
-        y_arr = xp_astype(to_array(y), xp.float64, xp)
-        if y_arr.ndim == 1:
-            y_arr = y_arr.reshape(-1, 1)
-        if y_arr.ndim != 2 or y_arr.shape[0] != X_arr.shape[0]:
-            raise ValueError("y must be one- or two-dimensional with one row per X row")
+        with _device_context(X_arr, backend.name):
+            y_arr = _align_to_reference_device(
+                xp_astype(to_array(y), xp.float64, xp), X_arr, xp, backend.name
+            )
+            if y_arr.ndim == 1:
+                y_arr = y_arr.reshape(-1, 1)
+            if y_arr.ndim != 2 or y_arr.shape[0] != X_arr.shape[0]:
+                raise ValueError("y must be one- or two-dimensional with one row per X row")
 
-        if not bool(_to_float_scalar(xp.all(xp.isfinite(X_arr)))):
-            raise ValueError("X contains NaN or infinite values")
-        if not bool(_to_float_scalar(xp.all(xp.isfinite(y_arr)))):
-            raise ValueError("y contains NaN or infinite values")
+            if not bool(_to_float_scalar(xp.all(xp.isfinite(X_arr)))):
+                raise ValueError("X contains NaN or infinite values")
+            if not bool(_to_float_scalar(xp.all(xp.isfinite(y_arr)))):
+                raise ValueError("y contains NaN or infinite values")
 
-        n_samples = int(X_arr.shape[0])
-        w_arr = None
-        if sample_weight is not None:
-            w_arr = _validate_sample_weight(sample_weight, n_samples, xp, to_array)
+            n_samples = int(X_arr.shape[0])
+            w_arr = None
+            if sample_weight is not None:
+                w_arr = _validate_sample_weight(
+                    sample_weight,
+                    n_samples,
+                    xp,
+                    to_array,
+                    ref_arr=X_arr,
+                    backend_name=backend.name,
+                )
 
-        kernel_params = self._get_kernel_params()
-        K = pairwise_kernels(X_arr, X_arr, metric=self.kernel, xp=xp, **kernel_params)
+            kernel_params = self._get_kernel_params()
+            K = pairwise_kernels(X_arr, X_arr, metric=self.kernel, xp=xp, **kernel_params)
 
-        if w_arr is None:
-            eye = xp_eye(n_samples, K.dtype, xp, K)
-            K_reg = K + alpha * eye
-            try:
-                dual_coef = xp.linalg.solve(K_reg, y_arr)
-            except _LINALG_ERRORS:
-                diagonal_scale = _to_float_scalar(xp.max(xp.abs(xp.diag(K))))
-                jitter = max(diagonal_scale, 1.0) * 1e-10
-                for _ in range(6):
-                    try:
-                        dual_coef = xp.linalg.solve(K_reg + jitter * eye, y_arr)
-                        break
-                    except _LINALG_ERRORS:
-                        jitter *= 10.0
-                else:
-                    raise ValueError(
-                        "KernelRidge: regularized kernel matrix is singular even "
-                        "after jitter escalation. Try increasing alpha."
-                    )
-        else:
-            active = w_arr > 0.0
-            sw = xp.sqrt(w_arr[active])
-            n_active = int(sw.shape[0])
-            K_act = K[active][:, active]
-            K_w = (sw[:, None] * K_act) * sw[None, :]
-            y_w = sw[:, None] * y_arr[active]
-            eye = xp_eye(n_active, K.dtype, xp, K)
-            K_reg = K_w + alpha * eye
-            try:
-                tilde_c = xp.linalg.solve(K_reg, y_w)
-            except _LINALG_ERRORS:
+            if w_arr is None:
+                K_solve = xp_astype(K, xp.float64, xp)
+                eye = xp_eye(n_samples, K_solve.dtype, xp, K_solve)
+                K_reg = K_solve + alpha * eye
+                diagonal_scale = _to_float_scalar(xp.max(xp.abs(xp.diag(K_solve))))
+                dual_coef = _solve_with_jitter(K_reg, y_arr, diagonal_scale, eye, xp)
+            else:
+                active = w_arr > 0.0
+                sw = xp.sqrt(w_arr[active])
+                n_active = int(sw.shape[0])
+                K_act = K[active][:, active]
+                K_w = (sw[:, None] * K_act) * sw[None, :]
+                y_w = sw[:, None] * y_arr[active]
+                eye = xp_eye(n_active, K_w.dtype, xp, K_w)
+                K_reg = K_w + alpha * eye
                 diagonal_scale = _to_float_scalar(xp.max(xp.abs(xp.diag(K_w))))
-                jitter = max(diagonal_scale, 1.0) * 1e-10
-                for _ in range(6):
-                    try:
-                        tilde_c = xp.linalg.solve(K_reg + jitter * eye, y_w)
-                        break
-                    except _LINALG_ERRORS:
-                        jitter *= 10.0
-                else:
-                    raise ValueError(
-                        "KernelRidge: regularized kernel matrix is singular even "
-                        "after jitter escalation. Try increasing alpha."
-                    )
-            dual_coef = xp_zeros((n_samples, int(y_arr.shape[1])), K.dtype, xp, K)
-            dual_coef[active] = sw[:, None] * tilde_c
+                tilde_c = _solve_with_jitter(K_reg, y_w, diagonal_scale, eye, xp)
+                dual_coef = xp_zeros((n_samples, int(y_arr.shape[1])), tilde_c.dtype, xp, tilde_c)
+                dual_coef[active] = sw[:, None] * tilde_c
 
         self._backend = backend
         self._xp = xp

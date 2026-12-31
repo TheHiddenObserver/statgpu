@@ -978,6 +978,7 @@ class KnockoffSelector(_KnockoffSelectorContract):
         self.selected_features_: Optional[np.ndarray] = None
 
     def fit(self, X, y, Xk=None):
+        _validate_q(self.q)
         self._validate_fit_inputs(X, y, Xk)
         self.result_ = knockoff_filter(
             X,
@@ -1134,7 +1135,8 @@ class FixedXKnockoffSelector(_KnockoffSelectorContract):
         self.selected_features_: Optional[np.ndarray] = None
 
     def fit(self, X, y, Xk=None):
-        self._validate_fit_inputs(X, y, Xk)
+        _validate_q(self.q)
+        self._selector.q = self.q
         self._selector.fit(X, y, Xk=Xk)
         self.result_ = self._selector.result_
         self.selected_features_ = self._selector.selected_features_

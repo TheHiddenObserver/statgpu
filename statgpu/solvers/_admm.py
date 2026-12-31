@@ -37,8 +37,27 @@ __all__ = ["admm_solver"]
 
 def _validate_admm_rho(value, name: str = "admm_rho") -> float:
     """Validate that an ADMM penalty parameter is a finite positive float."""
-    if isinstance(value, (bool, np.bool_, str, bytes, complex, np.complexfloating)):
+    if isinstance(value, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
         raise ValueError(f"{name} must be a finite positive float, got {value!r}")
+    ndim = getattr(value, "ndim", None)
+    if ndim is not None:
+        if ndim != 0:
+            raise ValueError(f"{name} must be a finite positive scalar float, got {value!r}")
+        dtype = getattr(value, "dtype", None)
+        kind = getattr(dtype, "kind", None)
+        if kind is not None:
+            if kind not in ("i", "u", "f"):
+                raise ValueError(f"{name} must be a finite positive float, got {value!r}")
+        elif dtype is not None:
+            dtype_str = str(dtype).lower()
+            if "bool" in dtype_str or "complex" in dtype_str:
+                raise ValueError(f"{name} must be a finite positive float, got {value!r}")
+        try:
+            value = value.item()
+        except Exception as exc:
+            raise ValueError(f"{name} must be a finite positive float, got {value!r}") from exc
+        if isinstance(value, (bool, np.bool_, str, bytes, complex)):
+            raise ValueError(f"{name} must be a finite positive float, got {value!r}")
     try:
         rho_f = float(value)
     except (TypeError, ValueError) as exc:
