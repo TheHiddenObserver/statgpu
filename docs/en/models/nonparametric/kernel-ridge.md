@@ -1,7 +1,7 @@
 # Kernel Ridge Regression
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-31  
 > Switch: [Chinese](../../../cn/models/nonparametric/kernel-ridge.md)
 
 ## Predict a curved response from similarities
@@ -180,10 +180,9 @@ accepted but is fragile with singular kernels. When comparing with an
 averaged-loss formulation, first convert the penalty to the same scale.
 
 Changing `kernel` changes the similarity definition. Polynomial kernels also
-use `degree` and `coef0`; chi-squared requires nonnegative inputs. For
-KernelRidge, chi-squared `gamma` must be passed through
-`kernel_params={"gamma": value}`, because that kernel currently ignores the
-constructor's `gamma` argument.
+use `degree` and `coef0`; chi-squared (`"chi2"` / `"chi-squared"`) requires
+nonnegative inputs and honors constructor `gamma` (default `1.0`, taking
+precedence over `kernel_params={"gamma": value}` when non-`None`).
 
 Learned scaling, imputation, or response centering must be fitted within each
 training fold. Use an [external splitting loop](kernel-ridge-cv.md#fold-local-preprocessing)
@@ -202,9 +201,11 @@ the original displayed system exactly. Prefer a positive, well-scaled `alpha`;
 when checking against scikit-learn or the linear system, align the kernel,
 regularization, data, and unweighted summed-loss objective.
 
-`fit(X, y, sample_weight=None)` currently **ignores sample weights**. Omit that
-argument and use this estimator for unweighted analysis. Removing rows is a
-valid way to exclude observations, but it does not implement arbitrary weights.
+`fit(X, y, sample_weight=None)` supports nonnegative finite observation weights
+with positive sum under the summed-loss objective
+$\sum_i w_i (y_i - f(x_i))^2 + \alpha \lVert f\rVert_{\mathcal{H}}^2$. Zero-weight
+rows are excluded from the linear system and receive zero dual coefficients, and
+scaling all weights by $s > 0$ is equivalent to replacing $\alpha$ with $\alpha / s$.
 
 Finite training data does not guarantee a finite computed kernel. Polynomial
 kernels can overflow, and invalid controls such as NaN `gamma` can produce a

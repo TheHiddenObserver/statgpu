@@ -165,7 +165,7 @@ def test_lasso_installed_help_covers_parameters_methods_and_limits():
                  'summary()', 'get_params(deep=True)', 'set_params(**params)',
                  'adjust_pvalues', 'combine_pvalues', 'bootstrap_statistic', 'permutation_test']:
         assert name in doc
-    for phrase in ['currently ignored', 'rho=1.0', 'NumPy host helper', 'empirical residuals']:
+    for phrase in ['KKT residual', 'admm_rho', 'NumPy host helper', 'empirical residuals']:
         assert phrase in doc
 
 
@@ -230,8 +230,6 @@ def test_coordinate_descent_recovers_scaled_diagonal_analytic_solution(cls, rati
     assert _kkt_residual(X, y, model.coef_, 0., .1, ratio) < 1e-8
 
 
-@pytest.mark.xfail(strict=True, raises=_UncertifiedKKT,
-                   reason='Issue #233: direct Gaussian stopping=kkt is ignored')
 @pytest.mark.parametrize('cls,ratio', [(Lasso, 1.), (ElasticNet, .5)])
 def test_requested_direct_kkt_stopping_should_certify_objective_residual(cls, ratio):
     X = np.diag([1000., 1.])
@@ -322,8 +320,6 @@ def test_kkt_regression_does_not_swallow_unrelated_errors():
         test_requested_direct_kkt_stopping_should_certify_objective_residual(BrokenEstimator, 1.)
 
 
-@pytest.mark.xfail(strict=True, raises=_IgnoredADMMRho,
-                   reason='Issue #234: unified ADMM hardcodes initial rho=1.0')
 @pytest.mark.parametrize('requested', [.1, 10.])
 @pytest.mark.parametrize('use_cv', [False, True])
 def test_lasso_admm_rho_should_reach_direct_and_cv_final_solver(monkeypatch, requested, use_cv):
@@ -405,8 +401,8 @@ def test_new_control_geometry_and_inference_boundaries_are_explicit(language):
     linear = _page(language, 'reference', 'linear-model-api')
     for text in [lasso, enet, linear]:
         assert 'stopping' in text and 'KKT' in text
-        assert ('ignored' in text or 'ignores' in text) if language == 'en' else '忽略' in text
-    assert 'rho=1.0' in lasso and 'rho=1.0' in linear
+        assert 'converged_' in text
+    assert 'admm_rho' in lasso and 'admm_rho' in linear
     for directory, page in [('models', 'knockoff-fixed-x'), ('reference', 'feature-selection-api')]:
         text = _page(language, directory, page)
         for token in ['Xk', 'n≥2p+1', 'Model-X']:
@@ -485,10 +481,7 @@ def _call_knockoff(entrypoint, branch, X, y, Xk, **options):
 @pytest.mark.parametrize('entrypoint,branch', KNOCKOFF_ROUTES)
 @pytest.mark.parametrize('fdr_control', ['knockoff_plus', 'knockoff'])
 @pytest.mark.parametrize('q', [
-    pytest.param(np.nan, marks=pytest.mark.xfail(
-        strict=True, raises=_MissingQValidation,
-        reason='Issue #235: knockoff q validation accepts NaN and can produce empty selection',
-    ), id='nan'),
+    pytest.param(np.nan, id='nan'),
     pytest.param(np.inf, id='positive-inf'),
     pytest.param(-np.inf, id='negative-inf'),
     pytest.param(0., id='zero'),
@@ -531,8 +524,8 @@ def test_knockoff_q_defaults_and_installed_help_disclose_nan(entrypoint):
     assert inspect.signature(entrypoint).parameters['q'].default == .1
     assert inspect.signature(entrypoint).parameters['backend'].default == 'auto'
     doc = inspect.getdoc(entrypoint)
-    assert 'np.isfinite(q) and 0 < q < 1' in doc
-    assert 'NaN' in doc and 'estimated_fdr=0.0' in doc
+    assert '(0, 1)' in doc
+    assert 'NaN' in doc and 'ValueError' in doc
 
 
 @pytest.mark.parametrize('language', ['en', 'cn'])
@@ -549,7 +542,7 @@ def test_knockoff_q_checks_are_executable_in_each_documented_workflow(language):
         result = namespace['result'] if 'result' in namespace else namespace['selector'].result_
         assert result.q == q
         assert 'np.isfinite(q) and 0 < q < 1' in text
-        assert 'q=np.nan' in text and 'estimated_fdr=0.0' in text
+        assert 'q=np.nan' in text and 'ValueError' in text
         code = example_code(text, marker.split(': ', 1)[1], allow_legacy=directory != 'models')
         for invalid in ['np.nan', 'np.inf', '-np.inf', '0.', '1.']:
             invalid_code, count = re.subn(r'^q = [^\n]+$', f'q = {invalid}',

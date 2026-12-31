@@ -1,7 +1,7 @@
 # 生存分析与平滑方法 API 参考
 
 > 语言：中文  
-> 最后更新：2026-12-30<br>
+> 最后更新：2026-12-31<br>
 > 切换：[English](../../en/reference/survival-smoothing-api.md)
 
 本页用于在阅读 [CoxPH](../models/coxph.md)、[GAM](../models/nonparametric/semiparametric.md) 或[非参数方法](../models/nonparametric/nonparametric.md)示例后查找具体调用。签名列出公开参数与默认值；`*` 后的参数须按名称传入。形状记号：`n` 为训练行数，`p` 为特征数，`q` 为查询行数，`r` 为目标列数。预测等方法需要先成功拟合。通用[参数管理](estimator-api.md#parameter-management)和[推断辅助方法](estimator-api.md#inference-helpers)另有说明；通用重采样工具不会自动提供适合生存模型的推断或 GAM 置信带。
@@ -192,7 +192,7 @@ GAM(n_splines=20, degree=3, lam=None, penalty_order=2, knot_method='quantile', g
 
 <!-- signature: GAM.fit -->
 ```text
-GAM.fit(X, y=None, **fit_params)
+GAM.fit(X, y=None, sample_weight=None)
 ```
 
 <!-- signature: GAM.predict -->
@@ -206,7 +206,7 @@ GAM.summary()
 ```
 
 
-- `fit`：有限数值 `(n,p)` 或单特征 `(n,)` 的 `X`；每行一个有限响应，单列 `y` 会展平。`y=None` 不代表可省略目标拟合。返回自身。当前只使用 `X` 和 `y`；额外 `fit_params`（包括 `sample_weight`）会被忽略，不能启用加权拟合，请勿传入。
+- `fit`：有限数值 `(n,p)` 或单特征 `(n,)` 的 `X`；每行一个有限响应，单列 `y` 会展平。`y=None` 抛出 `ValueError`。返回自身。仅支持不加权拟合：传入非 `None` 的 `sample_weight` 会抛出 `NotImplementedError`（非有限权重会先由有限输入校验以 `ValueError` 拒绝），未知关键字参数会抛出 `TypeError`。
 - `predict`：接受 `(q,p)`，或按拟合特征数解释的向量（在 NumPy、CuPy 与 Torch 上均支持长度为 `p` 的单条多元查询向量）；即使 GPU 拟合也返回 NumPy `(q,)`。复用节点、边界和中心化，不提供可靠外推。
 - `summary`：打印并返回字典，含 `n_features`、`n_splines_per_feature`、`spline_degree`、`penalty_order`、`smoothing_parameter`、`effective_df`、`intercept`，仅自动选择时另有 `gcv_score`。
 - 拟合属性：后端 `coef_`，长度为 `1+sum(n_basis_j)`；逐特征后端节点数组 `knots_`；标量 `intercept_`、`edf_`、`lam_`；自动选择时 `gcv_score_` 为浮点数，固定 lambda 时为 `None`；`n_features_` 为整数。系数对应中心化的基函数，不是原始特征斜率。
@@ -388,7 +388,7 @@ KDEBootstrapResult.to_dict()
 ```
 
 
-共同的 `samples`、`points`、`bandwidth`、`weights`、`kernel`、`backend` 沿用 KDE 含义。`confidence_level` 应为严格位于 0 与 1 之间的有限数值，请勿传入 NaN。`n_resamples` 应为正整数，正态路径也会校验该参数。`random_state` 是 bootstrap 抽样种子；`batch_size` 控制密度评价，NumPy bootstrap 快速路径可能一起评价全部查询。
+共同的 `samples`、`points`、`bandwidth`、`weights`、`kernel`、`backend` 沿用 KDE 含义。`confidence_level` 应为严格位于 0 与 1 之间的有限数值；非有限值（含 NaN）、布尔值或越界值会在拟合或重采样前抛出 `ValueError`。`n_resamples` 应为正整数，正态路径也会校验该参数。`random_state` 是 bootstrap 抽样种子；`batch_size` 控制密度评价，NumPy bootstrap 快速路径可能一起评价全部查询。
 
 - `kde_confidence_interval(method="normal")`：仅一维高斯 KDE；绝对宽度来自拟合协方差。返回渐近、逐点、下界截断到零的正态区间。结果 `n_resamples=0`、`bootstrap_samples=None`，即使请求 `return_bootstrap_samples=True` 也如此。
 - `kde_confidence_interval(method="bootstrap", bootstrap_method="percentile")`：百分位重采样；不支持其他 bootstrap 区间方法。

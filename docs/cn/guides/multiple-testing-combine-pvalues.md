@@ -1,7 +1,7 @@
 # P 值校正与合并 API
 
 > 语言：中文  
-> 最后更新：2026-10-15  
+> 最后更新：2026-12-31  
 > 切换：[English](../../en/guides/multiple-testing-combine-pvalues.md)
 
 以下函数可从 `statgpu.inference` 或 `statgpu` 导入。选择假设族、区分 FWER 与 FDR、理解公式及依赖条件时，请先阅读[多重检验](../models/testing/multiple-testing.md)。
@@ -24,7 +24,7 @@ combine_pvalues(pvalues, method="fisher", weights=None, axis=None, backend="auto
 |---|---|
 | `pvalues` | `[0,1]` 内的有限数值 P 值；保留假设的原始顺序。 |
 | `method` | 下表中的校正或合并方法。名称忽略首尾空格和大小写。 |
-| `alpha=0.05` | 拒绝掩码使用的显著性水平，须为 `(0,1)` 内的有限数。当前 NaN 不会报错，而会返回全为假的判断；应先检查计算得到的水平。它不影响校正后的数值。 |
+| `alpha=0.05` | 拒绝掩码使用的显著性水平，须为 `(0,1)` 内的有限数；非有限值（含 `NaN`）、布尔值或越界值会在返回拒绝判断前抛出 `ValueError`。它不影响校正后的数值。 |
 | `axis=None` | 所有元素属于同一个假设族或总体检验。整数表示沿该轴分别计算，也接受负轴索引。 |
 | `weights=None` | 仅用于合并。Cauchy/Stouffer 默认等权；提供时应为有限、非负、总和为正的向量，长度与合并轴一致。批处理中各组共用这个向量，实现内部会归一化。Fisher 不接受权重。 |
 | `backend="auto"` | 数组库选择：`"auto"`、`"numpy"`、`"cupy"` 或 `"torch"`；也接受历史别名 `"cpu"`、`"cuda"` 和 `"gpu"`。见[后端选择与转换](#backend-selection-and-conversion)。 |

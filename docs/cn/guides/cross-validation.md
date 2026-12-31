@@ -1,7 +1,7 @@
 # 交叉验证
 
 > 语言：中文  
-> 最后更新：2026-10-17
+> 最后更新：2026-12-31
 > 页面定位：CV 选择与最终重拟合的用户指南  
 > 切换：[English](../../en/guides/cross-validation.md)
 
@@ -33,7 +33,7 @@ statgpu 中的交叉验证是包在基础估计器外层的**模型选择过程*
 | `CoxPHCV` | `CoxPH` | Cox 惩罚强度 |
 | `KernelRidgeCV` | `KernelRidge` | 固定核函数下的 `alpha` |
 
-`KernelRidgeCV` 的 `cv` 只接受整数，不接受自定义 `cv_splits`，其 `fit` 也不接受 `sample_weight`。选择时使用的平均 MSE 与 `best_score_` 报告的平均 R² 不是同一个指标，详见[完整核岭交叉验证参考](../reference/kernel-methods-api.md#kernelridgecv)。协方差选择另见 [GraphicalLassoCV](../models/covariance/covariance-graphical-lasso-cv.md)。
+`KernelRidgeCV` 的 `cv` 只接受整数（不接受自定义 `cv_splits`），并在 `fit` 中支持 `sample_weight`（每折执行加权拟合、加权验证 MSE/R² 与加权最终重拟合，要求每个训练折和验证折总权重均为正）。选择时使用的平均 MSE 与 `best_score_` 报告的平均 R² 不是同一个指标，详见[完整核岭交叉验证参考](../reference/kernel-methods-api.md#kernelridgecv)。协方差选择另见 [GraphicalLassoCV](../models/covariance/covariance-graphical-lasso-cv.md)。
 
 精确的“损失函数 × 惩罚项 × 求解器”支持关系见 [求解器 × 惩罚项兼容性矩阵](solver-penalty-matrix.md)。某个具体模型的统计限制应以对应模型页为准。
 

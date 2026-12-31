@@ -190,11 +190,15 @@ class PenalizedGeneralizedLinearModel(
     inference_method : str, default='auto'
         Resolve a supported method from loss/penalty; consult the inference matrix.
     cov_type : str, default='nonrobust'
-        Method-specific covariance; non-Gaussian smooth inference supports nonrobust/hc0/hc1.
+        Method-specific covariance; debiased sparse-Gaussian inference supports
+        nonrobust only, and non-Gaussian smooth inference supports nonrobust/hc0/hc1.
     hac_maxlags : int or None, default=None
-        HAC lag control only on paths supporting HAC.
+        HAC lag control only on paths supporting HAC; rejected when non-None
+        for debiased inference.
     stopping : str, default='coef_delta'
-        Stored convergence request; direct sparse Gaussian fits currently ignore the kkt choice.
+        Convergence criterion; direct sparse Gaussian FISTA and coordinate
+        descent honor 'coef_delta' and 'kkt' (raising ValueError for
+        incompatible solvers such as ADMM with stopping='kkt').
     lla : bool, default=True
         Enable local linear approximation for supported nonconvex penalties.
     max_lla_iters : int, default=50
@@ -300,6 +304,7 @@ class PenalizedGeneralizedLinearModel(
         self.coef_ = None
         self.intercept_ = None
         self.n_iter_ = 0
+        self.converged_ = None
         self._X_design = None
         self._y = None
         self._resid = None

@@ -1,7 +1,7 @@
 # 线性模型 API 参考
 
 > 语言：中文  
-> 最后更新：2026-10-19<br>
+> 最后更新：2026-12-31<br>
 > 切换：[English](../../en/reference/linear-model-api.md)
 
 本页各类可从 `statgpu` 或 `statgpu.linear_model` 导入，但 `SCADRegression` 和 `MCPRegression` 仅由 `statgpu.linear_model` 导出。`X` 为有限数值 `(n,p)` 矩阵，预测列顺序与训练一致。分析权重为有限非负 `(n,)` 向量，总和须为正。公式删行后的权重对齐见[公式输入](#formula-inputs)。显式 GPU 请求要求对应 CUDA 后端可用，详见[设备与内存](../guides/device-and-memory.md)。
@@ -98,7 +98,7 @@ Lasso(alpha=1.0, fit_intercept=True, max_iter=1000, tol=0.0001, stopping='coef_d
 | `fit_intercept` | `True` | 是否拟合截距 |
 | `max_iter` | `1000` | 优化最大迭代次数 |
 | `tol` | `1e-4` | 收敛容差 |
-| `stopping` | `"coef_delta"` | 保存 `coef_delta` / `kkt` 请求，但当前直接拟合忽略此选项，见下文直接拟合限制 |
+| `stopping` | `"coef_delta"` | 直接拟合收敛准则：`"coef_delta"`（默认）或 `"kkt"`（在 FISTA/坐标下降上执行精确 KKT 检查并记录 `converged_`；对 `solver="admm"` 抛出 `ValueError`） |
 | `inference_method` | `"debiased"` | `post_selection_ols` / `debiased` / `bootstrap`；普通 `auto` 解析为 `debiased`。设置 `enable_simultaneous_inference=True` 时应显式使用 `debiased`，构造函数当前拒绝 `auto`。`cpu_ols` 和 `gpu_ols` 暂时作为弃用别名接受 |
 | `nodewise_alpha` | `None` | 去偏推断中逐节点 Lasso 的惩罚强度 |
 | `n_bootstrap` | `200` | 残差自助法重拟合次数，至少为 2 |
@@ -115,7 +115,7 @@ Lasso(alpha=1.0, fit_intercept=True, max_iter=1000, tol=0.0001, stopping='coef_d
 | `solver` | `"fista"` | 与后端无关的直接拟合求解器；CPU 坐标下降使用 `coordinate_descent` |
 | `cpu_solver` | `"coordinate_descent"` | **弃用兼容参数**；不再决定直接拟合算法，请改用 `solver` |
 | `lipschitz_L` | `None` | 兼容迭代求解器可使用的显式 Lipschitz 常数 |
-| `admm_rho` | `1.0` | 当前仅被保存，统一 ADMM 忽略此值，以 rho=1.0 启动。是否自适应调整取决于求解方式；直接 Cholesky 求解保持 rho 不变 |
+| `admm_rho` | `1.0` | 有限正数初始 ADMM 惩罚参数 `rho`，传递给统一 ADMM（含 `LassoCV` 最终重拟合）。是否自适应调整取决于求解方式；直接 Cholesky 求解保持 rho 不变 |
 | `gpu_memory_cleanup` | `False` | 在支持的路径上，拟合后是否请求释放可回收的 GPU 缓存内存 |
 
 `nodewise_alpha` 只能按关键字传入。Lasso 是仅含 L1 惩罚的包装类，
@@ -163,11 +163,13 @@ Lasso(alpha=1.0, fit_intercept=True, max_iter=1000, tol=0.0001, stopping='coef_d
 `fit_intercept=False` 时，同时计算改用 NumPy 主机辅助程序，
 即使边际推断在 GPU 上完成也如此。
 
-当前直接拟合的 `stopping` 选项不生效：高斯 CPU FISTA/坐标下降与 GPU FISTA
-检查系数变化，ADMM 检查原始/对偶残差。单独的 Lasso CV/路径辅助算法
-不能为直接拟合或最终重拟合提供 KKT 认证。`admm_rho` 被保存但被统一 ADMM
-忽略，实际以 rho=1.0 启动。是否自适应调整取决于求解方式；平方误差的直接
-Cholesky 求解保持 rho 不变，详见 [Lasso 求解限制](../models/regression/lasso.md)。
+直接稀疏高斯拟合在 CPU FISTA/坐标下降与 GPU FISTA 上均已支持 `stopping="kkt"`：
+检查精确 L1/L2 KKT 残差是否满足 `tol`，记录 `converged_` 并在耗尽迭代预算时发出
+`ConvergenceWarning`；`solver="admm"` 检查原始/对偶残差，请求 `stopping="kkt"` 时抛出
+`ValueError`。单独的 Lasso CV/路径辅助算法有其自身的停止逻辑。`admm_rho`（有限正实数，
+默认 `1.0`）会作为初始 `rho` 传递给统一 ADMM；是否自适应调整取决于求解方式，平方误差的
+直接 Cholesky 求解保持 rho 不变，非 Cholesky 路径从 `admm_rho` 开始自适应调整，
+详见 [Lasso 求解说明](../models/regression/lasso.md)。
 
 ## ElasticNet
 
@@ -181,7 +183,7 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 | `fit_intercept` | `True` | 不惩罚截距；公式拟合由公式语法控制。 |
 | `max_iter` | `1000` | 求解器正整数迭代预算。 |
 | `tol` | `1e-4` | 正数收敛容差。 |
-| `stopping` | `"coef_delta"` | 保存 `coef_delta` / `kkt` 请求；当前直接高斯拟合忽略此选项，FISTA/坐标下降检查系数变化，ADMM 检查原始/对偶残差。 |
+| `stopping` | `"coef_delta"` | 直接 `ElasticNet` 停止准则：`"coef_delta"`（默认）或 `"kkt"`（在 FISTA/FISTA-BB/坐标下降上执行精确 KKT 检查并记录 `converged_`；对 `solver="admm"` 抛出 `ValueError`）。 |
 | `device` | `"auto"` | `cpu`/`cuda`（CuPy）/`torch`（Torch CUDA）/`auto`；显式 GPU 请求要求相应后端可用。 |
 | `n_jobs` | `None` | 共享 CPU 工作线程配置；不选择求解器，也不保证这些包装类会并行拟合。 |
 | `solver` | `"fista"` | 与后端独立的求解器；其他取值依组合而定，见求解器与惩罚兼容矩阵。 |
@@ -191,8 +193,8 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 | `compute_inference` | `False` | 默认只估计与预测。 |
 | `inference_method` | `"debiased"` | `debiased`、`post_selection_ols`、`bootstrap`；`auto` 解析为 `debiased`。弃用的 `cpu_ols`/`gpu_ols` 均表示 `post_selection_ols`。 |
 | `nodewise_alpha` | `None` | 仅关键字参数：有限正数精度矩阵调参值，或使用设计矩阵自动规则；不改变预测系数。 |
-| `cov_type` | `"nonrobust"` | 行为依方法而定，详见下文；纠偏路径不实现 HC/HAC。 |
-| `hac_maxlags` | `None` | `post_selection_ols` 的非负 HAC 滞后阶；不会把纠偏推断变成 HAC 推断。 |
+| `cov_type` | `"nonrobust"` | 行为依方法而定，详见下文；`debiased` 与 `bootstrap` 仅支持 `"nonrobust"`，请求 HC/HAC 抛出 `NotImplementedError`。 |
+| `hac_maxlags` | `None` | `post_selection_ols` 的非负 HAC 滞后阶；传给 `debiased` 推断时会抛出 `NotImplementedError`。 |
 
 | 方法/结果 | 约定 |
 |---|---|
@@ -212,7 +214,7 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 
 | `inference_method` | `cov_type`/权重 | 解释 |
 |---|---|---|
-| `debiased`（及 `auto`） | 使用残差方差和逐节点精度矩阵的模型式公式。当前接受 HC/HAC 设置，但**不会因此改变协方差**，不能据此解释为稳健推断。 | 纠偏系数的正态参考边际区间，依赖设计、稀疏性与模型假设；公开预测系数仍是惩罚估计。 |
+| `debiased`（及 `auto`） | 使用残差方差和逐节点精度矩阵的模型式协方差（仅支持 `cov_type="nonrobust"`）。请求 HC0–HC3、HAC 或非 `None` 的 `hac_maxlags` 会明确抛出 `NotImplementedError`。 | 纠偏系数的正态参考边际区间，依赖设计、稀疏性与模型假设；公开预测系数仍是惩罚估计。 |
 | `post_selection_ols` | `nonrobust`、HC0–HC3 或 HAC，可带分析权重 | 在活跃斜率上重拟合 OLS/WLS；经典协方差使用 t 参考，HC/HAC 使用正态参考。不作一般选择调整。 |
 | `bootstrap` | 只支持 `cov_type="nonrobust"`，不接受样本权重 | 固定调参，对相同惩罚模型执行残差 bootstrap，返回百分位区间。 |
 
@@ -445,9 +447,9 @@ PenalizedGeneralizedLinearModel(loss='squared_error', penalty='l1', alpha=1.0, l
 | `gpu_memory_cleanup` | `False` | 尽力清理 GPU 内存池。 |
 | `compute_inference` | `False` | 为 True 时执行受支持的拟合后推断。 |
 | `inference_method` | `'auto'` | 按损失与惩罚解析受支持的方法，详见推断矩阵。 |
-| `cov_type` | `'nonrobust'` | 协方差选择取决于推断方法；非高斯光滑路径支持 nonrobust/hc0/hc1。 |
-| `hac_maxlags` | `None` | 仅在支持 HAC 的路径中控制最大滞后阶数。 |
-| `stopping` | `'coef_delta'` | 停止条件请求；当前直接稀疏高斯拟合忽略 kkt 选项。 |
+| `cov_type` | `'nonrobust'` | 协方差选择取决于推断方法；稀疏高斯 `debiased` 仅支持 `'nonrobust'`（请求 HC/HAC 抛出 `NotImplementedError`），非高斯光滑路径支持 nonrobust/hc0/hc1。 |
+| `hac_maxlags` | `None` | 仅在支持 HAC 的路径中控制最大滞后阶数；与 `debiased` 组合时抛出 `NotImplementedError`。 |
+| `stopping` | `'coef_delta'` | 直接稀疏高斯停止准则（FISTA/FISTA-BB/坐标下降支持 `'coef_delta'` 或 `'kkt'` 并记录 `converged_`；不支持的求解器/损失/惩罚组合抛出 `ValueError`）。 |
 | `lla` | `True` | 为受支持的非凸惩罚启用局部线性近似。 |
 | `max_lla_iters` | `50` | LLA 外层最大迭代次数。 |
 | `lla_tol` | `1e-06` | LLA 外层收敛容差。 |
@@ -739,14 +741,14 @@ LassoCV(alphas=None, n_alphas=12, alpha_min_ratio=0.001, cv=5, cv_splits=None, f
 | `compute_inference` | `False` | 只在最终全数据重拟合中计算受支持的推断，以已选 alpha 为条件。 |
 | `max_iter` | `3000` | 验证折求解和最终直接拟合的迭代预算。 |
 | `tol` | `0.0001` | 验证折求解与最终拟合的收敛容差。 |
-| `stopping` | `'coef_delta'` | 只传给最终重拟合；当前直接 Gaussian 拟合不采用 kkt 请求，也不借此选择验证路径的停止条件。 |
+| `stopping` | `'coef_delta'` | 传给最终直接 Lasso 重拟合（FISTA/坐标下降支持 `'coef_delta'` 或 `'kkt'` 并传播 `converged_`；`solver='admm'` 抛出 `ValueError`），不控制验证路径停止条件。 |
 | `solver` | `'fista'` | 最终全数据 Lasso 的求解器，不选择验证折求解器。 |
 | `cpu_solver` | `None` | 已弃用的 CPU 验证求解器别名，请用 cv_solver；CPU 显式冲突会报错。GPU 上发出警告但不替换 FISTA。 |
 | `method` | `'standard'` | standard 或 glmnet 验证路径模式。CPU 上 glmnet 要求坐标下降；GPU 验证仍使用 FISTA。它不是推断方法。 |
 | `cd_kkt_check_every` | `None` | CPU 验证坐标下降的 KKT 检查间隔，须为正整数。None 在 standard 下为 1，在 glmnet 下为 4；不证明最终重拟合满足 KKT。 |
 | `inference_method` | `'post_selection_ols'` | 最终重拟合的 post_selection_ols、debiased、bootstrap 或受支持的 auto 请求；适用性见 Lasso 推断说明。弃用别名会被规范化。 |
 | `lipschitz_L` | `None` | 适用最终重拟合的可选 Lipschitz 上界，不控制验证路径。 |
-| `admm_rho` | `1.0` | 传给最终 Lasso；当前统一 ADMM 忽略此项，并从 rho=1.0 开始。 |
+| `admm_rho` | `1.0` | 有限正数初始 ADMM 惩罚参数 `rho`，传递给最终 Lasso 重拟合与统一 ADMM。 |
 | `gpu_memory_cleanup` | `False` | 请求在最终拟合后尽力清理可回收 GPU 缓存。 |
 | `random_state` | `None` | 生成验证折的随机种子，不控制残差自助法。 |
 | `gpu_cv_mixed_precision` | `True` | 在 GPU 交叉验证中启用混合精度；最终推断使用其自身数值路径。 |

@@ -1,7 +1,7 @@
 # Kernel Ridge Cross-Validation
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-31  
 > Switch: [Chinese](../../../cn/models/nonparametric/kernel-ridge-cv.md)
 
 ## Select regularization without using the test set
@@ -260,7 +260,12 @@ outer training rows and reused unchanged on the 40 test rows.
 ## Boundaries and computation
 
 Cross-validation does not provide coefficient inference or confidence intervals.
-The underlying model is unweighted; this class has no sample-weight argument.
+`fit(X, y, sample_weight=None)` accepts optional finite nonnegative observation
+weights matching `KernelRidge`'s summed-loss objective (each training and
+validation fold must have strictly positive total weight); `score` remains
+unweighted unless you evaluate `estimator_` directly. Constructor `gamma`
+applies to chi-squared (`"chi2"` / `"chi-squared"`) kernels as well as RBF,
+Laplacian, polynomial, and sigmoid kernels.
 The [KernelRidge precautions](kernel-ridge.md#numerical-and-practical-precautions)
 also apply: finite data can yield an overflowed kernel, poorly scaled RBF
 coordinates can lose distances, and a refit may use numerical jitter.

@@ -1,7 +1,7 @@
 # Lasso
 
 > Language: English  
-> Last updated: 2026-10-09<br>
+> Last updated: 2026-12-31<br>
 > This page: Model documentation  
 > Switch: [Chinese](../../../cn/models/regression/lasso.md)
 
@@ -119,21 +119,29 @@ or omit real signals. This test score measures prediction, not interval coverage
 for a supported CPU/GPU proximal fit. Other combinations are described in the
 [solver–penalty reference](../../guides/solver-penalty-matrix.md).
 
-The current direct Gaussian fit stores `stopping="coef_delta"` or `"kkt"`, but
-**does not use this setting to select its stopping check**. CPU FISTA and
-coordinate descent check the sum of absolute coefficient changes; the GPU
-FISTA paths also check coefficient movement. ADMM uses primal/dual residuals.
-Thus `stopping="kkt"` does not certify a direct fit's KKT residual. Ill-scaled
-features can make movement small while optimality error remains large; scale
-features appropriately and check the objective/KKT residual when accuracy matters.
-The separate Lasso CV/path helper has its own stopping behavior; a successful
-path check does not certify the final direct-model refit.
+Direct sparse Gaussian fits honor both `stopping="coef_delta"` (default) and
+`stopping="kkt"` across CPU FISTA, CPU coordinate descent, and GPU FISTA:
 
-`admm_rho` is currently stored but ignored by unified ADMM, which starts with
-rho=1.0. Whether rho adapts depends on the solver path: the direct squared-error
-Cholesky solve keeps it fixed, while other paths can adapt it. The constructor
-setting is not an effective tuning lever, including when forwarded to a
-`LassoCV` final refit. `cpu_solver` is a deprecated
+- `stopping="coef_delta"` monitors coefficient movement (sum of absolute
+  changes on CPU FISTA/CD, Euclidean step norm on GPU FISTA).
+- `stopping="kkt"` checks the exact average-loss L1/L2 KKT subgradient
+  violation against `tol`, sets `converged_` (`True` when satisfied, `False`
+  when `max_iter` is exhausted), and emits a `ConvergenceWarning` if `max_iter`
+  is reached before KKT convergence.
+- `stopping="kkt"` is rejected with `ValueError` for unsupported direct solvers
+  such as `solver="admm"` (which monitors primal/dual residuals).
+
+Ill-scaled features can still cause slow proximal convergence; scale features
+appropriately using training statistics and inspect `converged_` when numerical
+accuracy matters. The separate Lasso CV/path helper has its own stopping
+behavior; a successful path check does not automatically certify a separate
+direct-model refit unless `stopping="kkt"` is also configured.
+
+`admm_rho` must be a finite strictly positive float (default `1.0`) and is
+forwarded as the initial penalty parameter `rho` to unified ADMM, including
+for `LassoCV` final refits. Whether `rho` adapts depends on the solver path:
+the direct squared-error Cholesky solve keeps rho fixed, while non-Cholesky
+paths adapt `rho` starting from `admm_rho`. `cpu_solver` is a deprecated
 compatibility argument; use `solver` to select the direct algorithm. See the
 [solver API migration guide](../../guides/penalized-solver-api-migration.md).
 
@@ -296,7 +304,7 @@ This table is the complete public constructor inventory for `statgpu.linear_mode
 | `fit_intercept` | `True` | Whether to fit an intercept. |
 | `max_iter` | `1000` | Maximum optimization iterations. |
 | `tol` | `1e-4` | Convergence tolerance. |
-| `stopping` | `"coef_delta"` | Stored `coef_delta` / `kkt` request; currently ignored by direct-fit stopping checks. See the solver limitations above. |
+| `stopping` | `"coef_delta"` | Direct-fit convergence rule: `"coef_delta"` (default) or `"kkt"` (exact KKT violation check on FISTA/CD, setting `converged_`; raises `ValueError` for `solver="admm"`). |
 | `inference_method` | `"debiased"` | `post_selection_ols` / `debiased` / `bootstrap`; ordinary `auto` resolves to `debiased`. With `enable_simultaneous_inference=True`, explicitly use `debiased`: the constructor currently rejects `auto`. Deprecated `cpu_ols` and `gpu_ols` aliases remain temporarily accepted. |
 | `nodewise_alpha` | `None` | Node-wise Lasso penalty for `debiased` inference. Explicit positive values override the standardized design-side automatic rule. |
 | `n_bootstrap` | `200` | Residual-bootstrap refit count; use at least 2 draws. |
@@ -313,7 +321,7 @@ This table is the complete public constructor inventory for `statgpu.linear_mode
 | `solver` | `"fista"` | Backend-neutral direct-fit solver; use `coordinate_descent` for the CPU CD path or another supported solver as appropriate. |
 | `cpu_solver` | `"coordinate_descent"` | **Deprecated compatibility parameter.** It does not select the current direct-fit algorithm; use `solver` instead. |
 | `lipschitz_L` | `None` | Optional user-supplied Lipschitz constant for compatible iterative solvers. |
-| `admm_rho` | `1.0` | Stored request; unified ADMM currently ignores it and starts with rho=1.0. Adaptation depends on the solver path; the direct Cholesky solve keeps rho fixed. |
+| `admm_rho` | `1.0` | Finite positive initial ADMM penalty `rho` forwarded to unified ADMM (including `LassoCV` final refits). Adaptation depends on the solver path; the direct Cholesky solve keeps rho fixed. |
 | `gpu_memory_cleanup` | `False` | Best-effort GPU memory cleanup after fit where supported. |
 
 ## A complete simultaneous-inference example
@@ -365,7 +373,7 @@ described above still applies.
 
 ## FAQ
 
-- Why can CPU and GPU iteration counts differ under the same `tol`? Different numerical backends and solver implementations can converge differently; compare under fixed `solver`, tolerance and data scaling. The direct `stopping` setting is currently ineffective.
+- Why can CPU and GPU iteration counts differ under the same `tol`? Different numerical backends and solver implementations can converge differently; compare under fixed `solver`, `stopping`, tolerance, and data scaling, and check `converged_` when using `stopping="kkt"`.
 - Should CPU users set `cpu_solver`? No. Use `solver`; `cpu_solver` is a deprecated compatibility argument from the previous CPU/GPU-split API.
 - What is the difference between `alpha` and `nodewise_alpha`? `alpha` defines the penalized prediction fit. `nodewise_alpha` is used only to estimate the approximate precision matrix for debiased inference.
 - Should I choose `cpu_ols` or `gpu_ols` based on hardware? No. Both are deprecated aliases for `post_selection_ols`. Choose the statistical method with `inference_method` and the execution location with `device`.

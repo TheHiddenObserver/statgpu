@@ -1,7 +1,7 @@
 # 核岭回归交叉验证
 
 > 语言：中文  
-> 最后更新：2026-10-13  
+> 最后更新：2026-12-31  
 > 切换：[English](../../../en/models/nonparametric/kernel-ridge-cv.md)
 
 ## 不使用测试集，选择正则化强度
@@ -229,7 +229,10 @@ print("Held-out MSE:", np.mean((y_test - held_out_prediction) ** 2))
 
 ## 能力边界与计算成本
 
-交叉验证不提供系数推断或置信区间。底层模型采用无权重拟合，本类没有样本权重参数。
+交叉验证不提供系数推断或置信区间。`fit(X, y, sample_weight=None)` 支持与 `KernelRidge`
+一致的按损失求和有限非负样本权重（每个训练折和验证折的总权重必须严格为正），并在自动
+alpha 网格、折内求解、加权验证评分与最终重拟合中一致生效；构造参数 `gamma` 同样适用于
+卡方核（`"chi2"` / `"chi-squared"`）及 RBF、Laplacian、多项式和 Sigmoid 核。
 [KernelRidge 注意事项](kernel-ridge.md#numerical-precautions) 同样适用：有限数据
 可能产生溢出的核，RBF 坐标尺度不当可能丢失距离，重新拟合时也可能加入数值扰动。
 

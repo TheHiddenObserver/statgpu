@@ -132,6 +132,38 @@ def _unsupported(estimator, request: str, *, reason: str) -> NotImplementedError
     )
 
 
+def _validate_debiased_covariance(estimator, request: str) -> str:
+    """Reject unsupported robust/HAC covariance requests for debiased inference."""
+    from statgpu.linear_model._gaussian_inference import validate_cov_type
+
+    raw_cov = getattr(estimator, "cov_type", "nonrobust")
+    cov_type = validate_cov_type(raw_cov)
+    hac_maxlags = getattr(
+        estimator, "hac_maxlags", getattr(estimator, "_hac_maxlags", None)
+    )
+    if cov_type != "nonrobust":
+        raise _unsupported(
+            estimator,
+            request,
+            reason=(
+                f"debiased inference currently supports cov_type='nonrobust' only "
+                f"(got cov_type={cov_type!r}); robust HC/HAC debiased covariance "
+                f"is not implemented."
+            ),
+        )
+    if hac_maxlags is not None:
+        raise _unsupported(
+            estimator,
+            request,
+            reason=(
+                f"debiased inference does not support HAC covariance and rejects "
+                f"hac_maxlags={hac_maxlags!r}; leave hac_maxlags=None with "
+                f"cov_type='nonrobust'."
+            ),
+        )
+    return cov_type
+
+
 def _resolve_contract(estimator):
     """Resolve one public request to one concrete reporting method."""
     request = _normalized_request(estimator)
@@ -174,6 +206,7 @@ def _resolve_contract(estimator):
             resolved = "classical" if cov_type == "nonrobust" else "sandwich"
             dispatch = "auto"
         elif loss == "squared_error" and penalty in ("l1", "elasticnet", "en"):
+            _validate_debiased_covariance(estimator, request)
             resolved = "debiased"
             dispatch = "debiased"
         elif penalty in ("scad", "mcp"):
@@ -234,6 +267,7 @@ def _resolve_contract(estimator):
                 request,
                 reason="debiased inference is supported only for sparse Gaussian L1/ElasticNet.",
             )
+        _validate_debiased_covariance(estimator, request)
         resolved = "debiased"
         dispatch = "debiased"
     elif request_for_resolution == POST_SELECTION_OLS:
@@ -854,11 +888,24 @@ def _install_cv_fit():
 
     @functools.wraps(current)
     def wrapped(self, X, y, sample_weight=None):
-        if bool(getattr(self, "compute_inference", False)) and str(self.loss).lower() == "cox_ph":
-            raise NotImplementedError(
-                "PenalizedGLM_CV(loss='cox_ph') is estimation-only; set "
-                "compute_inference=False."
-            )
+        if bool(getattr(self, "compute_inference", False)):
+            if str(self.loss).lower() == "cox_ph":
+                self._fitted = False
+                raise NotImplementedError(
+                    "PenalizedGLM_CV(loss='cox_ph') is estimation-only; set "
+                    "compute_inference=False."
+                )
+            if (
+                _loss_name(self) == "squared_error"
+                and _penalty_name(self) in ("l1", "elasticnet", "en")
+            ):
+                req = _normalized_request(self)
+                if req in ("auto", "debiased"):
+                    try:
+                        _validate_debiased_covariance(self, req)
+                    except Exception:
+                        self._fitted = False
+                        raise
         value = current(self, X, y, sample_weight=sample_weight)
         if bool(getattr(self, "compute_inference", False)):
             _copy_cv_inference_state(self)

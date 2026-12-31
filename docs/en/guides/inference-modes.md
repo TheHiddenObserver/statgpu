@@ -1,7 +1,7 @@
 # Inference Modes
 
 > Language: English  
-> Last updated: 2026-10-17  
+> Last updated: 2026-12-31  
 > This page: choosing and interpreting coefficient-inference methods  
 > Switch: [Chinese](../../cn/guides/inference-modes.md)
 
@@ -83,7 +83,7 @@ Lasso and ElasticNet shrink fitted coefficients toward zero, so ordinary unpenal
 
 The correction requires estimating linear relationships among features. De-biased/de-sparsified inference corrects the first-order regularization bias by estimating an approximate inverse of the design Gram/covariance matrix, that is, a precision matrix, and applying a one-step correction.
 
-This is the appropriate coefficient-inference mode when you need high-dimensional marginal inference and its assumptions are reasonable for the application. Node-wise precision tuning is controlled separately from the main model penalty; see [Node-wise Lasso inference tuning migration](nodewise-alpha-migration.md).
+This is the appropriate coefficient-inference mode when you need high-dimensional marginal inference and its assumptions are reasonable for the application. Node-wise precision tuning is controlled separately from the main model penalty; see [Node-wise Lasso inference tuning migration](nodewise-alpha-migration.md). De-biased inference uses a model-based covariance (`cov_type="nonrobust"`); requesting HC0–HC3, HAC, or `hac_maxlags is not None` raises `NotImplementedError`.
 
 When analytic weights are supported, de-biased inference uses the same weighted-centered statistical problem as the sparse Gaussian fit. Global positive rescaling of the weights does not change that target.
 

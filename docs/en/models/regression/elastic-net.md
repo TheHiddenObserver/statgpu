@@ -1,7 +1,7 @@
 # Elastic Net
 
 > Language: English  
-> Last updated: 2026-10-13<br>
+> Last updated: 2026-12-31<br>
 > This page: Model documentation  
 > Language switch: [Chinese](../../../cn/models/regression/elastic-net.md)
 
@@ -148,17 +148,18 @@ beta = soft_threshold(beta_tilde, alpha * l1_ratio * step) / (
 )
 ```
 
-### Convergence checks and the stopping limitation
+### Convergence checks and the stopping option
 
-The current direct Gaussian fit stores `stopping="coef_delta"` or `"kkt"` but
-ignores that choice. CPU FISTA and coordinate descent, and GPU FISTA, check
-coefficient movement; ADMM uses primal/dual residuals. Setting `stopping="kkt"`
-does not request an effective KKT check or certify optimality. Ill-scaled
-features can stop moving while the KKT residual is still large. Scale features
-using training data, compare tighter tolerances/budgets, and independently check
-the objective or KKT residual when numerical accuracy matters. The separate
-Lasso CV/path helper's stopping logic does not establish direct/final-refit
-certification. Numerical optimality is separate from statistical validity.
+Direct `ElasticNet` fits honor both `stopping="coef_delta"` (default) and
+`stopping="kkt"` across CPU FISTA, CPU coordinate descent, and GPU FISTA (for
+all `l1_ratio` in `[0, 1]`). Under `stopping="kkt"`, the solver checks the
+exact Elastic Net KKT subgradient violation against `tol`, sets `converged_`
+(`True` when satisfied, `False` when `max_iter` is reached first), and emits
+`ConvergenceWarning` on budget exhaustion. Unsupported solvers (such as
+`solver="admm"`) reject `stopping="kkt"` with `ValueError`. Ill-scaled
+features can still slow proximal convergence: scale features using training data,
+inspect `converged_`, and check numerical optimality separately from statistical
+validity. The separate Lasso CV/path helper has its own stopping logic.
 
 ## Parameters
 
@@ -169,7 +170,7 @@ certification. Numerical optimality is separate from statistical validity.
 | `fit_intercept` | `True` | Fit an unpenalized intercept |
 | `max_iter` | `1000` | Maximum solver iterations |
 | `tol` | `1e-4` | Convergence tolerance |
-| `stopping` | `"coef_delta"` | Stored `coef_delta` / `kkt` request; currently ignored by direct Gaussian stopping checks (see above). |
+| `stopping` | `"coef_delta"` | Direct `ElasticNet` stopping rule: `"coef_delta"` (default) or `"kkt"` (exact KKT check on FISTA/FISTA-BB/CD, setting `converged_`; raises `ValueError` for unsupported solvers such as `solver="admm"`). |
 | `device` | `"auto"` | `"auto"`, `"cpu"`, `"cuda"` (CuPy), or `"torch"` |
 | `n_jobs` | `None` | CPU parallelism where supported |
 | `solver` | `"fista"` | Backend-neutral direct-fit optimization method |
@@ -240,7 +241,7 @@ $$
 \widehat V_{\mathrm{db}}=\frac{\hat\sigma^2}{n}M\widehat\Sigma M^\top.
 $$
 
-The implementation estimates $\hat\sigma^2$ from working residual squares divided by $\max(n-s,1)$, where s is the number of nonzero penalized slopes. SEs are square roots of the covariance diagonal; z statistics and normal-reference 95% intervals use the corrected slopes. This is a model-based construction: current `cov_type="hc0"` through `"hc3"` or `"hac"` requests do not replace its covariance and must not be interpreted as robust debiased inference. The [method–covariance table](../../reference/linear-model-api.md#covariance-and-inference-behavior) distinguishes `debiased`, `post_selection_ols`, and `bootstrap`.
+The implementation estimates $\hat\sigma^2$ from working residual squares divided by $\max(n-s,1)$, where s is the number of nonzero penalized slopes. SEs are square roots of the covariance diagonal; z statistics and normal-reference 95% intervals use the corrected slopes. This is a model-based (`cov_type="nonrobust"`) construction: requesting `cov_type="hc0"` through `"hc3"`, `"hac"`, or `hac_maxlags is not None` with `debiased` inference raises `NotImplementedError`. The [method–covariance table](../../reference/linear-model-api.md#covariance-and-inference-behavior) distinguishes `debiased`, `post_selection_ols`, and `bootstrap`.
 
 ### Try explicit node-wise tuning
 

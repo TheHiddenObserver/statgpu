@@ -244,7 +244,7 @@ class GAM(BaseEstimator):
 
         return B, penalty
 
-    def fit(self, X, y=None, **fit_params):
+    def fit(self, X, y=None, sample_weight=None):
         """
         Fit the GAM model.
 
@@ -255,15 +255,24 @@ class GAM(BaseEstimator):
             features cannot define a smooth term. Converted to float64.
         y : array-like, shape (n_samples,) or (n_samples, 1)
             Finite continuous response. A single column is flattened.
-        **fit_params : dict
-            Extra keywords are currently ignored, including sample_weight;
-            omit them. They do not enable weighted fitting or formula input.
+        sample_weight : None, default=None
+            Not supported; passing a non-None value raises
+            ``NotImplementedError``. Only unweighted penalized least-squares
+            fitting is implemented. Unknown keyword arguments raise
+            ``TypeError``.
 
         Returns
         -------
         self : GAM
             Fitted model.
         """
+        if sample_weight is not None:
+            raise NotImplementedError(
+                "GAM.fit does not support sample_weight; "
+                "only unweighted penalized least-squares fitting is implemented."
+            )
+        if y is None:
+            raise ValueError("y is required for GAM.fit")
         if isinstance(self.n_splines, bool) or not isinstance(self.n_splines, (int, np.integer)):
             raise ValueError("n_splines must be an integer")
         if isinstance(self.degree, bool) or not isinstance(self.degree, (int, np.integer)):

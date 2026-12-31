@@ -1,7 +1,7 @@
 # Elastic Net 弹性网络
 
 > 语言：中文  
-> 最后更新：2026-10-13<br>
+> 最后更新：2026-12-31<br>
 > 页面定位：模型文档  
 > 切换：[English](../../../en/models/regression/elastic-net.md)
 
@@ -145,15 +145,15 @@ beta = soft_threshold(beta_tilde, alpha * l1_ratio * step) / (
 )
 ```
 
-### 收敛检查与停止选项限制
+### 收敛检查与停止选项
 
-当前直接高斯拟合会保存 `stopping="coef_delta"` 或 `"kkt"`，但忽略这一选择。
-CPU FISTA/坐标下降和 GPU FISTA 检查系数变化，ADMM 检查原始/对偶残差。
-设置 `stopping="kkt"` 并不能启用有效 KKT 检查，也不能证明最优性。
-特征尺度悬殊时，系数变化很小仍可能伴随较大的 KKT 残差。
-应使用训练数据缩放特征，比较更严格容差与更大迭代预算，精度重要时独立检查
-目标函数或 KKT 残差。单独的 Lasso CV/路径辅助算法有自己的停止逻辑，
-不能据此认证直接拟合或最终重拟合。数值最优性与统计有效性是不同问题。
+直接 `ElasticNet` 拟合（所有 `[0, 1]` 内的 `l1_ratio`）在 CPU FISTA、CPU 坐标下降和
+GPU FISTA 上均支持 `stopping="coef_delta"`（默认）与 `stopping="kkt"`。使用
+`stopping="kkt"` 时，求解器会计算精确的 Elastic Net KKT 次梯度违反量并与 `tol` 比较，
+记录 `converged_`（达标为 `True`，耗尽 `max_iter` 为 `False`），并在耗尽迭代预算时发出
+`ConvergenceWarning`。对不支持的求解器（例如 `solver="admm"`），请求 `stopping="kkt"`
+会明确抛出 `ValueError`。特征尺度悬殊仍会减慢近端算法收敛：应使用训练数据缩放特征并检查
+`converged_`。单独的 Lasso CV/路径辅助算法有自己的停止逻辑，数值最优性与统计有效性仍是不同问题。
 
 ## 参数
 
@@ -164,7 +164,7 @@ CPU FISTA/坐标下降和 GPU FISTA 检查系数变化，ADMM 检查原始/对�
 | `fit_intercept` | `True` | 拟合不受惩罚的截距 |
 | `max_iter` | `1000` | 最大求解迭代次数 |
 | `tol` | `1e-4` | 收敛容差 |
-| `stopping` | `"coef_delta"` | 保存 `coef_delta` / `kkt` 请求，当前直接高斯拟合忽略此选项，见前述限制 |
+| `stopping` | `"coef_delta"` | 直接 `ElasticNet` 停止准则：`"coef_delta"`（默认）或 `"kkt"`（在 FISTA/FISTA-BB/坐标下降上执行精确 KKT 检查并记录 `converged_`；对 `solver="admm"` 等不支持求解器抛出 `ValueError`） |
 | `device` | `"auto"` | `"auto"`、`"cpu"`、`"cuda"`（CuPy）或 `"torch"` |
 | `n_jobs` | `None` | 适用 CPU 路径的并行度 |
 | `solver` | `"fista"` | 与后端无关的直接拟合优化方法 |
@@ -231,7 +231,7 @@ $$
 \widehat V_{\mathrm{db}}=\frac{\hat\sigma^2}{n}M\widehat\Sigma M^\top.
 $$
 
-实现以工作残差平方和除以 $\max(n-s,1)$ 估计 $\hat\sigma^2$，s 为非零惩罚斜率数。标准误为协方差对角元平方根，z 统计量与正态参考 95% 区间使用纠偏斜率。这是模型式构造：当前 `cov_type="hc0"` 至 `"hc3"` 或 `"hac"` 不会替换这套协方差，不能解释为稳健纠偏推断。[方法与协方差表](../../reference/linear-model-api.md#covariance-and-inference-behavior)区分了 `debiased`、`post_selection_ols`、`bootstrap` 的行为。
+实现以工作残差平方和除以 $\max(n-s,1)$ 估计 $\hat\sigma^2$，s 为非零惩罚斜率数。标准误为协方差对角元平方根，z 统计量与正态参考 95% 区间使用纠偏斜率。这是模型式（`cov_type="nonrobust"`）构造：对 `debiased` 推断请求 `cov_type="hc0"` 至 `"hc3"`、`"hac"` 或非 `None` 的 `hac_maxlags` 会明确抛出 `NotImplementedError`。[方法与协方差表](../../reference/linear-model-api.md#covariance-and-inference-behavior)区分了 `debiased`、`post_selection_ols`、`bootstrap` 的行为。
 
 ### 尝试显式逐节点调参
 

@@ -1,7 +1,7 @@
 # 核岭回归
 
 > 语言：中文  
-> 最后更新：2026-10-13  
+> 最后更新：2026-12-31  
 > 切换：[English](../../../en/models/nonparametric/kernel-ridge.md)
 
 ## 用观测之间的相似性预测非线性响应
@@ -162,8 +162,8 @@ np.testing.assert_allclose(
 与平均损失形式比较时，必须先将惩罚换算到相同尺度。
 
 更换 `kernel` 会改变相似度的定义。多项式核还使用 `degree` 和 `coef0`；卡方核
-要求输入非负。KernelRidge 的卡方核目前忽略构造参数 `gamma`，须通过
-`kernel_params={"gamma": value}` 传入。
+（`"chi2"` / `"chi-squared"`）要求输入非负，并直接支持构造参数 `gamma`（默认
+`1.0`，非 `None` 时优先于 `kernel_params={"gamma": value}`）。
 
 从数据学习的缩放、填补、响应中心化都必须在各训练折内拟合。需要此类预处理，
 或观测有分组、时间顺序时，应使用
@@ -180,8 +180,10 @@ np.testing.assert_allclose(
 正 `alpha`。与 scikit-learn 或线性系统对照时，要对齐核、正则化、数据以及无权重
 的求和损失目标。
 
-`fit(X, y, sample_weight=None)` 目前**忽略样本权重**。应省略该参数，仅用于无权重
-分析。删除行可以排除观测，但不能实现任意加权。
+`fit(X, y, sample_weight=None)` 支持有限、非负且总和为正的观测权重，对应求和
+损失目标 $\sum_i w_i (y_i - f(x_i))^2 + \alpha \lVert f\rVert_{\mathcal{H}}^2$。
+零权重行从线性系统中排除并获得零对偶系数；将所有权重乘以 $s > 0$ 等价于将
+$\alpha$ 替换为 $\alpha / s$。
 
 有限训练数据不保证计算出的核有限。多项式核可能溢出，NaN `gamma` 等无效控制项
 也可能使拟合成功返回，但系数或预测非有限。像示例一样检查适用的参数、拟合数组

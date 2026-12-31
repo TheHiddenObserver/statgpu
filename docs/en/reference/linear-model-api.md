@@ -1,7 +1,7 @@
 # Linear-model API reference
 
 > Language: English  
-> Last updated: 2026-10-19<br>
+> Last updated: 2026-12-31<br>
 > Switch: [Chinese](../../cn/reference/linear-model-api.md)
 
 Classes here import from `statgpu` or `statgpu.linear_model`, except `SCADRegression` and `MCPRegression`, which are exported only by `statgpu.linear_model`. `X` is finite numeric `(n,p)` data; prediction uses the fitted feature order. Analytic weights are a finite nonnegative `(n,)` vector with positive sum. For weights after formula row filtering, see [formula inputs](#formula-inputs). Explicit GPU use requires the corresponding installed CUDA backend; see [device and memory](../guides/device-and-memory.md).
@@ -98,7 +98,7 @@ Lasso(alpha=1.0, fit_intercept=True, max_iter=1000, tol=0.0001, stopping='coef_d
 | `fit_intercept` | `True` | Whether to fit an intercept. |
 | `max_iter` | `1000` | Maximum optimization iterations. |
 | `tol` | `1e-4` | Convergence tolerance. |
-| `stopping` | `"coef_delta"` | Stored `coef_delta` / `kkt` request; currently ignored by direct-fit stopping checks. See the direct-control note below. |
+| `stopping` | `"coef_delta"` | Direct-fit convergence rule: `"coef_delta"` (default) or `"kkt"` (exact KKT violation check on FISTA/CD, setting `converged_`; raises `ValueError` for `solver="admm"`). |
 | `inference_method` | `"debiased"` | `post_selection_ols` / `debiased` / `bootstrap`; ordinary `auto` resolves to `debiased`. With `enable_simultaneous_inference=True`, explicitly use `debiased`: the constructor currently rejects `auto`. Deprecated `cpu_ols` and `gpu_ols` aliases remain temporarily accepted. |
 | `nodewise_alpha` | `None` | Node-wise Lasso penalty for `debiased` inference. Explicit positive values override the standardized design-side automatic rule. |
 | `n_bootstrap` | `200` | Residual-bootstrap refit count; use at least 2 draws. |
@@ -115,7 +115,7 @@ Lasso(alpha=1.0, fit_intercept=True, max_iter=1000, tol=0.0001, stopping='coef_d
 | `solver` | `"fista"` | Backend-neutral direct-fit solver; use `coordinate_descent` for the CPU CD path or another supported solver as appropriate. |
 | `cpu_solver` | `"coordinate_descent"` | **Deprecated compatibility parameter.** It does not select the current direct-fit algorithm; use `solver` instead. |
 | `lipschitz_L` | `None` | Optional user-supplied Lipschitz constant for compatible iterative solvers. |
-| `admm_rho` | `1.0` | Stored request; unified ADMM currently ignores it and starts with rho=1.0. Adaptation depends on the solver path; the direct Cholesky solve keeps rho fixed. |
+| `admm_rho` | `1.0` | Finite positive initial ADMM penalty `rho` forwarded to unified ADMM (including `LassoCV` final refits). Adaptation depends on the solver path; the direct Cholesky solve keeps rho fixed. |
 | `gpu_memory_cleanup` | `False` | Best-effort GPU memory cleanup after fit where supported. |
 
 `nodewise_alpha` is keyword-only. This is the L1-only wrapper, not an alias
@@ -166,12 +166,15 @@ NumPy/CuPy/Torch backend. Result metadata can include
 `fit_intercept=False` instead uses the NumPy host helper for simultaneous
 calculations, even when marginal inference ran on GPU.
 
-The direct `stopping` setting is currently ineffective: Gaussian CPU FISTA/CD
-and GPU FISTA check coefficient movement; ADMM checks primal/dual residuals.
-The separate Lasso CV/path helper does not establish direct/final-refit KKT
-certification. `admm_rho` is stored but ignored by unified ADMM, which starts at
-rho=1.0. Adaptation depends on the solver path; the direct squared-error Cholesky
-solve keeps rho fixed. See [control limitations](../models/regression/lasso.md#solvers-and-current-control-limitations).
+Direct sparse Gaussian fits honor `stopping="kkt"` across CPU FISTA/CD and GPU
+FISTA by checking the exact L1/L2 KKT residual against `tol`, setting
+`converged_` and emitting `ConvergenceWarning` on exhaustion; `solver="admm"`
+uses primal/dual residuals and rejects `stopping="kkt"` with `ValueError`.
+The separate Lasso CV/path helper has its own stopping behavior. `admm_rho`
+(finite and strictly positive; default `1.0`) is forwarded to unified ADMM as
+its initial `rho`. Adaptation depends on the solver path; the direct
+squared-error Cholesky solve keeps rho fixed, while non-Cholesky paths adapt
+from `admm_rho`. See [control details](../models/regression/lasso.md#solvers-and-current-control-limitations).
 
 ## ElasticNet
 
@@ -185,7 +188,7 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 | `fit_intercept` | `True` | Unpenalized intercept; formula syntax controls formula fits. |
 | `max_iter` | `1000` | Positive solver iteration budget. |
 | `tol` | `1e-4` | Positive convergence tolerance. |
-| `stopping` | `"coef_delta"` | Stored `coef_delta` / `kkt` request; currently ignored by direct Gaussian stopping checks. FISTA/CD use coefficient movement; ADMM uses primal/dual residuals. |
+| `stopping` | `"coef_delta"` | Direct `ElasticNet` stopping rule: `"coef_delta"` (default) or `"kkt"` (exact KKT violation check on FISTA/FISTA-BB/CD, setting `converged_`; raises `ValueError` for `solver="admm"`). |
 | `device` | `"auto"` | `cpu`/`cuda` (CuPy)/`torch` (Torch CUDA)/`auto`; explicit GPU requests require a usable backend. |
 | `n_jobs` | `None` | Shared CPU worker setting; it does not select a solver or promise parallel fitting in these wrappers. |
 | `solver` | `"fista"` | Backend-neutral solver. Other values are combination-specific; see the solver–penalty matrix. |
@@ -195,8 +198,8 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 | `compute_inference` | `False` | Default is prediction/estimation only. |
 | `inference_method` | `"debiased"` | `debiased`, `post_selection_ols`, `bootstrap`; `auto` resolves to `debiased`. Deprecated `cpu_ols`/`gpu_ols` mean `post_selection_ols`. |
 | `nodewise_alpha` | `None` | Keyword-only finite positive precision-tuning value or automatic design-side rule; never changes prediction coefficients. |
-| `cov_type` | `"nonrobust"` | Method-specific behavior below; HC/HAC is not implemented by the debiased path. |
-| `hac_maxlags` | `None` | Nonnegative HAC lag for `post_selection_ols`; does not turn debiased inference into HAC inference. |
+| `cov_type` | `"nonrobust"` | Method-specific behavior below; `debiased` and `bootstrap` require `"nonrobust"` and raise `NotImplementedError` for HC/HAC. |
+| `hac_maxlags` | `None` | Nonnegative HAC lag for `post_selection_ols`; raises `NotImplementedError` when passed to `debiased` inference. |
 
 | Method/result | Contract |
 |---|---|
@@ -214,7 +217,7 @@ ElasticNet(alpha=1.0, l1_ratio=0.5, fit_intercept=True, max_iter=1000, tol=0.000
 
 | `inference_method` | `cov_type`/weights | Meaning |
 |---|---|---|
-| `debiased` (also `auto`) | Uses a residual-variance/node-wise model-based formula. Current HC/HAC settings are accepted but **do not change this covariance**; do not interpret them as robust inference. | Normal-reference marginal intervals for corrected coefficients; assumptions include design/sparsity/model conditions. Public prediction coefficients stay penalized. |
+| `debiased` (also `auto`) | Model-based residual-variance / node-wise covariance (`cov_type="nonrobust"` only). Requesting HC0–HC3, HAC, or `hac_maxlags is not None` raises `NotImplementedError`. | Normal-reference marginal intervals for corrected coefficients; assumptions include design/sparsity/model conditions. Public prediction coefficients stay penalized. |
 | `post_selection_ols` | `nonrobust`, HC0–HC3 or HAC, with optional analytic weights | Refit OLS/WLS on active slopes; t reference for nonrobust, normal for HC/HAC. No general selection adjustment. |
 | `bootstrap` | Only `cov_type="nonrobust"`, no sample weights | Residual bootstrap of the same penalized model at fixed tuning; percentile intervals. |
 
@@ -451,9 +454,9 @@ PenalizedGeneralizedLinearModel(loss='squared_error', penalty='l1', alpha=1.0, l
 | `gpu_memory_cleanup` | `False` | Best-effort GPU memory-pool cleanup. |
 | `compute_inference` | `False` | Run supported post-fit inference only when True. |
 | `inference_method` | `'auto'` | Resolve a supported method from loss/penalty; consult the inference matrix. |
-| `cov_type` | `'nonrobust'` | Method-specific covariance; non-Gaussian smooth inference supports nonrobust/hc0/hc1. |
-| `hac_maxlags` | `None` | HAC lag control only on paths supporting HAC. |
-| `stopping` | `'coef_delta'` | Stored convergence request; direct sparse Gaussian fits currently ignore the kkt choice. |
+| `cov_type` | `'nonrobust'` | Method-specific covariance; sparse Gaussian `debiased` requires `'nonrobust'` (HC/HAC raises `NotImplementedError`), non-Gaussian smooth inference supports nonrobust/hc0/hc1. |
+| `hac_maxlags` | `None` | HAC lag control only on paths supporting HAC; raises `NotImplementedError` with `debiased` inference. |
+| `stopping` | `'coef_delta'` | Direct sparse Gaussian stopping rule (`'coef_delta'` or `'kkt'` on FISTA/FISTA-BB/CD, setting `converged_`; raises `ValueError` for unsupported solver/loss/penalty combinations). |
 | `lla` | `True` | Enable local linear approximation for supported nonconvex penalties. |
 | `max_lla_iters` | `50` | Maximum outer LLA iterations. |
 | `lla_tol` | `1e-06` | Outer LLA convergence tolerance. |
@@ -789,14 +792,14 @@ LassoCV(alphas=None, n_alphas=12, alpha_min_ratio=0.001, cv=5, cv_splits=None, f
 | `compute_inference` | `False` | Compute supported inference only on the final full-data refit, conditional on selected alpha. |
 | `max_iter` | `3000` | Iteration budget for CV solves and the final direct fit. |
 | `tol` | `0.0001` | Convergence tolerance for CV solves and final fitting. |
-| `stopping` | `'coef_delta'` | Final-refit request only; current direct Gaussian stopping does not honor the kkt setting. It does not select the CV path stopping check. |
+| `stopping` | `'coef_delta'` | Forwarded to the final direct Lasso refit (`'coef_delta'` or `'kkt'` on FISTA/CD, propagating `converged_`; raises `ValueError` for `solver='admm'`). Does not select the CV path stopping check. |
 | `solver` | `'fista'` | Final full-data Lasso solver; does not choose the CV solver. |
 | `cpu_solver` | `None` | Deprecated CPU CV alias; use cv_solver. Conflicting explicit CPU requests raise. On GPU it warns but does not replace FISTA. |
 | `method` | `'standard'` | standard or glmnet CV path mode. On CPU, glmnet requires coordinate descent; GPU CV remains FISTA. Not an inference method. |
 | `cd_kkt_check_every` | `None` | Positive integer CPU CV coordinate-descent KKT-check interval. None resolves to 1 for standard or 4 for glmnet. Not a final-refit certificate. |
 | `inference_method` | `'post_selection_ols'` | Final-refit post_selection_ols, debiased, bootstrap or supported auto request; see Lasso inference restrictions. Deprecated aliases normalize at the compatibility boundary. |
 | `lipschitz_L` | `None` | Optional compatible final-refit Lipschitz bound; not a CV-path control. |
-| `admm_rho` | `1.0` | Forwarded to final Lasso; currently ignored by unified ADMM, which starts at rho=1.0. |
+| `admm_rho` | `1.0` | Finite positive initial ADMM penalty `rho` forwarded to the final Lasso refit and unified ADMM. |
 | `gpu_memory_cleanup` | `False` | Request best-effort GPU cache cleanup for final fitting. |
 | `random_state` | `None` | Seed for generated folds; not residual-bootstrap randomness. |
 | `gpu_cv_mixed_precision` | `True` | Enable mixed precision during GPU CV; final-refit inference has its own numerical path. |

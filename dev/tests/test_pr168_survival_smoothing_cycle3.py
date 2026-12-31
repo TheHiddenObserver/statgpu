@@ -142,7 +142,6 @@ def test_thin_plate_polynomial_block_is_linear_even_for_order_three():
     assert_allclose(B[:, -3:], np.column_stack([np.ones(3), x]))
 
 
-@pytest.mark.xfail(strict=True, raises=_IgnoredKernelRidgeWeights, reason="KernelRidge.fit currently ignores sample_weight")
 def test_kernel_ridge_zero_weight_should_equal_excluding_that_observation():
     X = np.array([[-1.0], [0.0], [1.0], [2.0]])
     y = np.array([0.0, 1.0, 8.0, 3.0])

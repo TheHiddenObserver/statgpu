@@ -55,11 +55,15 @@ class PenalizedLinearRegression(PenalizedGeneralizedLinearModel):
     inference_method : str, default='auto'
         Resolve a supported method from loss/penalty; consult the inference matrix.
     cov_type : str, default='nonrobust'
-        Method-specific covariance; non-Gaussian smooth inference supports nonrobust/hc0/hc1.
+        Method-specific covariance; debiased sparse-Gaussian inference supports
+        nonrobust only, and non-Gaussian smooth inference supports nonrobust/hc0/hc1.
     hac_maxlags : int or None, default=None
-        HAC lag control only on paths supporting HAC.
+        HAC lag control only on paths supporting HAC; rejected when non-None
+        for debiased inference.
     stopping : str, default='coef_delta'
-        Stored convergence request; direct sparse Gaussian fits currently ignore the kkt choice.
+        Convergence criterion; direct sparse Gaussian FISTA and coordinate
+        descent honor 'coef_delta' and 'kkt' (raising ValueError for
+        incompatible solvers such as ADMM with stopping='kkt').
     lla : bool, default=True
         Enable local linear approximation for supported nonconvex penalties.
     max_lla_iters : int, default=50
@@ -359,8 +363,10 @@ class PenalizedLinearRegression(PenalizedGeneralizedLinearModel):
             feature_names = [f"x{i+1}" for i in range(len(self.coef_))]
 
         penalty_name = str(getattr(self._penalty, "name", self.penalty)).lower()
+        resolved_result = getattr(self, "_inference_result", None)
         inference_method = str(
-            getattr(self, "_inference_method", getattr(self, "inference_method", "debiased"))
+            getattr(resolved_result, "method", None)
+            or getattr(self, "_inference_method", getattr(self, "inference_method", "debiased"))
         ).lower()
         is_debiased = penalty_name in ("l1", "elasticnet", "en") and "debiased" in inference_method
         is_post_selection_ols = (
@@ -396,8 +402,10 @@ class PenalizedLinearRegression(PenalizedGeneralizedLinearModel):
             return format(val, spec)
 
         print(f"Alpha:                      {float(self.alpha):>15.4f}")
-        if not is_debiased:
-            print(f"Covariance Type:            {self._cov_type:>15}")
+        resolved_cov = getattr(resolved_result, "cov_type", None) or getattr(
+            self, "_cov_type", getattr(self, "cov_type", "nonrobust")
+        )
+        print(f"Covariance Type:            {str(resolved_cov):>15}")
         print(f"No. Observations:           {self._nobs:>15}")
         if is_post_selection_ols:
             refit_df = getattr(self, "_post_selection_df_resid", None)

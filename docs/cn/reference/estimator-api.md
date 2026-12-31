@@ -1,7 +1,7 @@
 # 估计器共享 API
 
 > 语言：中文  
-> 最后更新：2026-12-30  
+> 最后更新：2026-12-31  
 > 切换：[English](../../en/reference/estimator-api.md)
 
 本页说明继承自 `BaseEstimator` 的方法。类上有这些方法，不代表相应模型一定提供系数 p 值或缓存训练数组。模型覆盖的方法及其拟合结果以模型专属参考为准。这些辅助方法不会自动重拟合模型、判断重采样方案是否科学合理，也不会自动修正变量选择的不确定性。
@@ -31,7 +31,7 @@ model.adjust_pvalues(pvalues=None, method="bh", alpha=0.05, axis=0, backend="aut
 
 - `pvalues`：位于 `[0, 1]` 的有限 p 值；`None` 使用 `model._pvalues`。没有相应结果时，应显式传入 p 值，或使用受支持的推断方式重新拟合；否则抛出 `RuntimeError`。
 - `method`：`"bh"`、`"by"`、`"holm"`、`"bonferroni"` 或 `"hochberg"`；别名见[多重检验指南](../guides/multiple-testing-combine-pvalues.md)。
-- `alpha`：位于 `(0, 1)` 的有限显著性水平。调用前应自行验证；当前实现可能接受 NaN 并返回全部为假的拒绝决定。参见[有限显著性水平示例](../guides/multiple-testing-combine-pvalues.md#a-complete-axis-and-weight-example)。
+- `alpha`：严格位于 `(0, 1)` 的有限显著性水平；非有限值（含 `NaN`）、布尔值或越界值会在转换数组或返回拒绝决定前抛出 `ValueError`。参见[有限显著性水平示例](../guides/multiple-testing-combine-pvalues.md#a-complete-axis-and-weight-example)。
 - `axis=0`：沿第一个轴校正；`None` 将全部元素视为同一个检验族。多目标系数数组尤其需要明确检验族。
 - `backend`：`"auto"`、`"numpy"`、`"cupy"` 或 `"torch"`；估计器解析为 GPU 设备时，`auto` 显式选择对应 CuPy/Torch；解析为 CPU 时，当前仍由传入数组决定后端。若必须返回 NumPy，请设 `backend="numpy"`。估计器辅助方法中显式指定 `backend="torch"` 要求 Torch CUDA，即使估计器配置为 CPU 也是如此。辅助方法会先将 P 值及传入的合并权重转换到 CUDA，再调用模块级函数；模块级函数保留 Torch 输入设备的规则不会覆盖估计器的这一步转换。若希望由传入的 Torch CPU 张量或指定编号的 CUDA 张量决定计算位置，请直接调用[模块级函数](../guides/multiple-testing-combine-pvalues.md#backend-selection-and-conversion)。
 

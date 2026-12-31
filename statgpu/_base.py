@@ -672,9 +672,8 @@ class BaseEstimator(ABC):
             Adjustment method: ``bh``, ``by``, ``holm``, ``bonferroni``, or
             ``hochberg`` (aliases accepted).
         alpha : float, default=0.05
-            Finite rejection threshold in (0, 1). Validate before calling:
-            the current implementation can accept NaN and return all-false
-            rejection decisions.
+            Finite rejection threshold strictly in (0, 1); non-finite
+            (including NaN) or out-of-range values raise ValueError.
         axis : int or None, default=0
             Axis along which to adjust. ``None`` flattens all entries.
         backend : {'auto', 'numpy', 'cupy', 'torch'}, default='auto'
@@ -691,6 +690,7 @@ class BaseEstimator(ABC):
             Unlike the module function, this method does not return a tuple.
         """
         from statgpu.inference import adjust_pvalues as _adjust_pvalues
+        from statgpu.inference._multiple_testing import _validate_alpha
 
         source = pvalues
         if source is None:
@@ -700,6 +700,7 @@ class BaseEstimator(ABC):
                 "No p-values available. Fit with inference enabled or pass pvalues explicitly."
             )
 
+        alpha_f = _validate_alpha(alpha)
         backend_name = self._resolve_inference_backend(backend)
 
         pvals = self._cast_inference_array(source, backend_name)
@@ -707,14 +708,14 @@ class BaseEstimator(ABC):
         reject, pvals_adj = _adjust_pvalues(
             pvals,
             method=method,
-            alpha=alpha,
+            alpha=alpha_f,
             axis=axis,
             backend=backend_name,
         )
 
         return {
             "method": method,
-            "alpha": float(alpha),
+            "alpha": alpha_f,
             "axis": axis,
             "backend": backend_name,
             "pvalues": pvals,

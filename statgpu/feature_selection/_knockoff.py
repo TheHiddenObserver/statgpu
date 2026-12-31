@@ -280,10 +280,10 @@ def fixed_x_knockoff_filter(
     y : array-like of shape (n_samples,)
         Response vector.
     q : float, default=0.1
-        Finite target FDR level in (0, 1). Check
-        ``np.isfinite(q) and 0 < q < 1`` before calling. Current validation
-        misses NaN and can return an invalid empty selection with
-        threshold=inf and estimated_fdr=0.0 under either threshold rule.
+        Finite target FDR level strictly in (0, 1). Non-finite values
+        (including NaN), booleans, or values outside (0, 1) raise
+        ``ValueError`` before knockoff construction or statistic computation
+        under either threshold rule.
     method : {'corr_diff', 'ols_coef_diff', 'lasso_coef_diff'}, default='corr_diff'
         Feature-importance statistic for W construction.
     fdr_control : {'knockoff_plus', 'knockoff'}, default='knockoff_plus'
@@ -353,11 +353,11 @@ def fixed_x_knockoff_filter(
     provide seed-based repeatability. The feature-selection API reference gives
     a complete safe-copy example and statistical limitations.
     """
+    q_f = _validate_q(q)
     check_finite(X, name="X")
     check_finite(y, name="y")
     if Xk is not None:
         check_finite(Xk, name="Xk")
-    q_f = _validate_q(q)
     compat = _normalize_compat_mode(compat_mode)
     lasso_impl = str(lasso_cv_impl).strip().lower()
     if lasso_impl == "auto":
@@ -454,10 +454,9 @@ def model_x_knockoff_filter(
     """
     Model-X knockoff selection (Gaussian second-order approximation).
 
-    Check ``np.isfinite(q) and 0 < q < 1`` before calling or fitting. Current
-    validation misses NaN under both threshold rules and can return an invalid
-    empty selection with threshold=inf and estimated_fdr=0.0 (an all-false
-    selector support mask). This is not a valid no-discoveries result.
+    ``q`` must be finite and strictly in (0, 1); non-finite values (including
+    NaN), booleans, or out-of-range values raise ``ValueError`` before knockoff
+    construction or statistic computation under either threshold rule.
 
     The default native path estimates a Gaussian feature model and builds
     equi-correlated knockoffs from the estimated covariance.
@@ -494,11 +493,11 @@ def model_x_knockoff_filter(
     ``fixed_x_knockoff_filter``. Isolate changed-data calls in fresh Python
     processes; a new selector alone does not isolate cached statistics.
     """
+    q_f = _validate_q(q)
     check_finite(X, name="X")
     check_finite(y, name="y")
     if Xk is not None:
         check_finite(Xk, name="Xk")
-    q_f = _validate_q(q)
     compat = _normalize_compat_mode(compat_mode)
     lasso_impl = str(lasso_cv_impl).strip().lower()
     if lasso_impl == "auto":
@@ -809,10 +808,9 @@ def knockoff_filter(
 ) -> KnockoffResult:
     """Unified knockoff entrypoint for fixed-X and model-X variants.
 
-    Check ``np.isfinite(q) and 0 < q < 1`` before calling or fitting. Current
-    validation misses NaN under both threshold rules and can return an invalid
-    empty selection with threshold=inf and estimated_fdr=0.0 (an all-false
-    selector support mask). This is not a valid no-discoveries result.
+    ``q`` must be finite and strictly in (0, 1); non-finite values (including
+    NaN), booleans, or out-of-range values raise ``ValueError`` before knockoff
+    construction or statistic computation under either threshold rule.
 
     Seeded ``lasso_coef_diff`` can reuse stale statistics after input mutation
     or memory reuse. See ``fixed_x_knockoff_filter`` and the feature-selection
@@ -911,10 +909,9 @@ class _KnockoffSelectorContract:
 class KnockoffSelector(_KnockoffSelectorContract):
     """Sklearn-like wrapper for unified knockoff feature selection.
 
-    Check ``np.isfinite(q) and 0 < q < 1`` before calling or fitting. Current
-    validation misses NaN under both threshold rules and can return an invalid
-    empty selection with threshold=inf and estimated_fdr=0.0 (an all-false
-    selector support mask). This is not a valid no-discoveries result.
+    ``q`` must be finite and strictly in (0, 1); non-finite values (including
+    NaN), booleans, or out-of-range values raise ``ValueError`` before knockoff
+    construction or statistic computation under either threshold rule.
 
     ``fit`` returns self; inspect ``result_`` and ``selected_features_``.
     Seeded ``lasso_coef_diff`` can reuse stale statistics across new instances
@@ -1088,10 +1085,9 @@ class KnockoffSelector(_KnockoffSelectorContract):
 class FixedXKnockoffSelector(_KnockoffSelectorContract):
     """Sklearn-like wrapper for fixed-X knockoff feature selection.
 
-    Check ``np.isfinite(q) and 0 < q < 1`` before calling or fitting. Current
-    validation misses NaN under both threshold rules and can return an invalid
-    empty selection with threshold=inf and estimated_fdr=0.0 (an all-false
-    selector support mask). This is not a valid no-discoveries result.
+    ``q`` must be finite and strictly in (0, 1); non-finite values (including
+    NaN), booleans, or out-of-range values raise ``ValueError`` before knockoff
+    construction or statistic computation under either threshold rule.
 
     ``fit`` returns self; inspect ``result_`` and ``selected_features_``.
     A fresh selector does not prevent seeded ``lasso_coef_diff`` cache reuse

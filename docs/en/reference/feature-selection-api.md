@@ -1,7 +1,7 @@
 # Feature-selection API reference
 
 > Language: English  
-> Last updated: 2026-10-07
+> Last updated: 2026-12-31
 > Switch: [Chinese](../../cn/reference/feature-selection-api.md)
 
 This page covers all eight exports of `statgpu.feature_selection`: `StepwiseSelector`, `stepwise_selection`, `KnockoffResult`, `knockoff_filter`, `fixed_x_knockoff_filter`, `model_x_knockoff_filter`, `KnockoffSelector`, and `FixedXKnockoffSelector`. All except `KnockoffResult` also have top-level `statgpu` aliases. These classes do not inherit BaseEstimator's p-value/bootstrap helpers.
@@ -47,7 +47,7 @@ The fixed-X function/class accepts only the shared subset shown in its signature
 |---|---|---|
 | `X, y` | `required` | Finite numeric X `(n,p)` and y `(n,)`, same n. |
 | `knockoff_type` | `"fixed_x"` | Unified function/selector only: `fixed_x` or `model_x`. |
-| `q` | `0.1` | Finite target rate in `(0,1)`; validate before calling because NaN currently passes the internal check. Not a confidence level for coefficients. |
+| `q` | `0.1` | Finite real target rate strictly in `(0, 1)`; `NaN`, infinities, booleans, and values outside `(0, 1)` raise `ValueError`. Not a confidence level for coefficients. |
 | `method` | `"corr_diff"` | `corr_diff`, `ols_coef_diff`, `lasso_coef_diff`; original-minus-knockoff importance statistic. |
 | `fdr_control` | `"knockoff_plus"` | `knockoff_plus` uses offset 1, `knockoff` offset 0. The latter has a different modified-FDR guarantee under the applicable theory. |
 | `random_state` | `None` | Integer seed for construction/statistic fitting where stochastic. For native Torch model-X repeatability and `None` behavior, see below. |
@@ -66,13 +66,12 @@ The fixed-X function/class accepts only the shared subset shown in its signature
 
 ### Validate q before selection
 
-Before calling `fixed_x_knockoff_filter`, `model_x_knockoff_filter`, or
-`knockoff_filter`, or fitting either selector, check
-`np.isfinite(q) and 0 < q < 1`. Under either threshold rule, the current
-implementation can accept `q=np.nan` and return an invalid empty selection
-with `threshold=inf`, `estimated_fdr=0.0`, and an all-false selector mask.
-Do not interpret this as a valid no-discoveries result. The runnable example
-below includes a caller-side check; the statistical assumptions still apply.
+`fixed_x_knockoff_filter`, `model_x_knockoff_filter`, `knockoff_filter`, and
+both selector classes enforce `np.isfinite(q) and 0 < q < 1` before knockoff
+construction or statistic computation. Under either threshold rule, `q=np.nan`,
+infinities, booleans, and values outside `(0, 1)` raise `ValueError` rather than
+returning an empty selection. The runnable example below also includes an
+explicit caller-side check; the statistical assumptions still apply.
 
 ### Compatibility resolution and fallbacks
 

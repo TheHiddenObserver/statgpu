@@ -1,0 +1,1102 @@
+"""Comprehensive regressions for P1 Batch 2 correctness fixes.
+
+Covers:
+- #180: Reject unsupported HC/HAC cov_type and hac_maxlags on debiased inference,
+  record cov_type='nonrobust', and align PenalizedLinearRegression.summary()
+- #181: Explicit GAM.fit(X, y=None, sample_weight=None) rejecting sample_weight
+  and unknown kwargs early without mutating state
+- #217: Weighted summed-loss RKHS KernelRidge & KernelRidgeCV across backends
+- #219: Constructor gamma forwarding for chi2 / chi-squared kernels in
+  KernelRidge & KernelRidgeCV
+- #233: Direct sparse Gaussian stopping='kkt' & converged_ across CPU/GPU
+- #234: Strict validation and forwarding of admm_rho in Lasso, LassoCV, and admm_solver
+- #184: Upfront NaN/domain/bool validation of KDE confidence_level
+- #210: Upfront NaN/domain/bool validation of multiple-testing alpha
+- #235: Upfront NaN/domain/bool validation of knockoff FDR target q
+"""
+
+from __future__ import annotations
+
+import inspect
+import os
+import re
+import warnings
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from statgpu import (
+    ElasticNet,
+    Lasso,
+    LassoCV,
+    LinearRegression,
+    PenalizedGLM_CV,
+    PenalizedGeneralizedLinearModel,
+    PenalizedLinearRegression,
+    PenalizedLogisticRegression,
+)
+from statgpu.feature_selection import (
+    FixedXKnockoffSelector,
+    KnockoffSelector,
+    fixed_x_knockoff_filter,
+    knockoff_filter,
+    model_x_knockoff_filter,
+)
+from statgpu.feature_selection import _knockoff, _knockoff_utils
+from statgpu.inference import adjust_pvalues, multipletests
+from statgpu.nonparametric.kernel_methods import (
+    KernelRidge,
+    KernelRidgeCV,
+    pairwise_kernels,
+)
+from statgpu.nonparametric.kernel_smoothing import (
+    kde_bootstrap_confidence_interval,
+    kde_confidence_interval,
+)
+from statgpu.nonparametric.kernel_smoothing import _kde as kde_mod
+from statgpu.penalties import ElasticNetPenalty, L1Penalty
+from statgpu.semiparametric import GAM
+from statgpu.semiparametric import _gam as gam_mod
+from statgpu.solvers import admm_solver
+
+REQUIRE_PHYSICAL_GPU = os.environ.get("STATGPU_REQUIRE_PHYSICAL_GPU") == "1"
+
+_INVALID_UNIT_INTERVAL = [
+    pytest.param(np.nan, id="nan"),
+    pytest.param(float("nan"), id="py-nan"),
+    pytest.param(np.float64(np.nan), id="np-float64-nan"),
+    pytest.param(np.inf, id="pos-inf"),
+    pytest.param(-np.inf, id="neg-inf"),
+    pytest.param(0.0, id="zero"),
+    pytest.param(1.0, id="one"),
+    pytest.param(-0.1, id="negative"),
+    pytest.param(1.1, id="above-one"),
+    pytest.param(True, id="bool-true"),
+    pytest.param(False, id="bool-false"),
+    pytest.param(np.bool_(True), id="np-bool-true"),
+]
+
+
+def _require_cupy_gpu():
+    try:
+        import cupy as cp
+
+        if int(cp.cuda.runtime.getDeviceCount()) > 0:
+            return cp
+    except Exception:
+        pass
+    if REQUIRE_PHYSICAL_GPU:
+        pytest.fail("STATGPU_REQUIRE_PHYSICAL_GPU=1 requires CuPy CUDA")
+    pytest.skip("CuPy CUDA unavailable")
+
+
+def _require_torch_gpu():
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return torch
+    except Exception:
+        pass
+    if REQUIRE_PHYSICAL_GPU:
+        pytest.fail("STATGPU_REQUIRE_PHYSICAL_GPU=1 requires Torch CUDA")
+    pytest.skip("Torch CUDA unavailable")
+
+
+def _heteroskedastic_regression_data(n: int = 120, p: int = 5, seed: int = 180):
+    rng = np.random.default_rng(seed)
+    X = rng.normal(size=(n, p))
+    noise_scale = 0.2 + 1.5 * np.abs(X[:, 0])
+    y = 1.0 + 2.0 * X[:, 0] - 1.2 * X[:, 1] + rng.normal(scale=noise_scale)
+    return X, y
+
+
+def _kkt_residual(X, y, coef, intercept, alpha, l1_ratio, sample_weight=None):
+    w = np.ones(len(y), dtype=np.float64) if sample_weight is None else np.asarray(sample_weight, dtype=np.float64)
+    residual = float(intercept) + X @ np.asarray(coef, dtype=np.float64) - y
+    grad = X.T @ (w * residual) / np.sum(w) + float(alpha) * (1.0 - float(l1_ratio)) * np.asarray(coef, dtype=np.float64)
+    lam1 = float(alpha) * float(l1_ratio)
+    violation = np.maximum(np.abs(grad) - lam1, 0.0)
+    active = np.asarray(coef, dtype=np.float64) != 0.0
+    violation[active] = np.abs(grad[active] + lam1 * np.sign(coef[active]))
+    return float(np.max(violation)) if violation.size else 0.0
+
+
+def _weighted_krr_analytic(X, y, alpha, sample_weight=None, metric="rbf", **kernel_kwargs):
+    K = np.asarray(pairwise_kernels(X, metric=metric, xp=np, **kernel_kwargs), dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    y_2d = y_arr[:, None] if y_arr.ndim == 1 else y_arr
+    n = len(X)
+    if sample_weight is None:
+        dual = np.linalg.solve(K + float(alpha) * np.eye(n), y_2d)
+        return K, dual
+    w = np.asarray(sample_weight, dtype=np.float64)
+    pos = w > 0.0
+    sw = np.sqrt(w[pos])
+    K_pp = K[np.ix_(pos, pos)]
+    A = (sw[:, None] * K_pp) * sw[None, :] + float(alpha) * np.eye(int(np.sum(pos)))
+    c_tilde = np.linalg.solve(A, sw[:, None] * y_2d[pos])
+    dual = np.zeros((n, y_2d.shape[1]), dtype=np.float64)
+    dual[pos] = sw[:, None] * c_tilde
+    return K, dual
+
+
+def _centered_knockoff_pair(n: int = 80, p: int = 4, seed: int = 235):
+    rng = np.random.default_rng(seed)
+    Q, _ = np.linalg.qr(np.column_stack([np.ones(n), rng.normal(size=(n, 2 * p))]))
+    X = Q[:, 1 : p + 1]
+    Xk = Q[:, p + 1 : 2 * p + 1]
+    y = 4.0 * X[:, 0] - 2.0 * X[:, 1] + rng.normal(scale=0.5, size=n)
+    return X, y, Xk
+
+
+# =============================================================================
+# Issue #180: Debiased inference rejects HC/HAC cov_type and hac_maxlags
+# =============================================================================
+
+
+@pytest.mark.parametrize("cov_type", ["hc0", "hc1", "hc2", "hc3", "hac"])
+@pytest.mark.parametrize("inference_method", ["debiased", "auto"])
+@pytest.mark.parametrize("factory", [
+    lambda cov, method: ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device="cpu", solver="fista",
+        compute_inference=True, inference_method=method, cov_type=cov,
+    ),
+    lambda cov, method: PenalizedLinearRegression(
+        penalty="l1", alpha=0.1, device="cpu", solver="fista",
+        compute_inference=True, inference_method=method, cov_type=cov,
+    ),
+    lambda cov, method: PenalizedGeneralizedLinearModel(
+        loss="squared_error", penalty="elasticnet", alpha=0.1, l1_ratio=0.5,
+        device="cpu", solver="fista", compute_inference=True,
+        inference_method=method, cov_type=cov,
+    ),
+], ids=["ElasticNet", "PenalizedLinearRegression", "PenalizedGLM"])
+def test_issue180_debiased_rejects_robust_cov_types(cov_type, inference_method, factory):
+    X, y = _heteroskedastic_regression_data()
+    model = factory(cov_type, inference_method)
+    with pytest.raises(NotImplementedError, match="nonrobust"):
+        model.fit(X, y)
+    assert not getattr(model, "_fitted", False)
+    assert getattr(model, "_inference_result", None) is None
+
+
+@pytest.mark.parametrize("hac_maxlags", [0, 2])
+@pytest.mark.parametrize("inference_method", ["debiased", "auto"])
+def test_issue180_debiased_rejects_hac_maxlags_even_with_nonrobust(hac_maxlags, inference_method):
+    X, y = _heteroskedastic_regression_data()
+    model = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device="cpu", solver="fista",
+        compute_inference=True, inference_method=inference_method,
+        cov_type="nonrobust", hac_maxlags=hac_maxlags,
+    )
+    with pytest.raises(NotImplementedError, match="hac_maxlags"):
+        model.fit(X, y)
+    assert not getattr(model, "_fitted", False)
+
+
+def test_issue180_debiased_invalid_cov_type_raises_value_error():
+    X, y = _heteroskedastic_regression_data()
+    with pytest.raises(ValueError, match="cov_type"):
+        ElasticNet(
+            alpha=0.1, l1_ratio=0.5, device="cpu", solver="fista",
+            compute_inference=True, inference_method="debiased", cov_type="bogus",
+        ).fit(X, y)
+
+
+def test_issue180_debiased_nonrobust_records_cov_type_and_summary(capsys):
+    X, y = _heteroskedastic_regression_data()
+    for method in ("debiased", "auto"):
+        model = PenalizedLinearRegression(
+            penalty="l1", alpha=0.1, device="cpu", solver="coordinate_descent",
+            max_iter=3000, tol=1e-8, compute_inference=True,
+            inference_method=method, cov_type="nonrobust",
+        ).fit(X, y)
+        res = model._inference_result
+        assert res is not None
+        assert res.method == "debiased"
+        assert res.cov_type == "nonrobust"
+        assert res.metadata.get("covariance_convention") == "nonrobust"
+        model.summary()
+        out = capsys.readouterr().out
+        assert re.search(r"Covariance Type:\s+nonrobust", out)
+
+
+def test_issue180_penalized_glm_cv_prevalidates_debiased_cov_before_folds(monkeypatch):
+    X, y = _heteroskedastic_regression_data()
+    from statgpu.linear_model.penalized import _penalized_cv
+
+    called = {"folds": 0}
+    orig_split = _penalized_cv.kfold_indices
+
+    def spy_split(*args, **kwargs):
+        called["folds"] += 1
+        return orig_split(*args, **kwargs)
+
+    monkeypatch.setattr(_penalized_cv, "kfold_indices", spy_split)
+
+    for kw in ({"cov_type": "hc3"}, {"cov_type": "nonrobust", "hac_maxlags": 2}):
+        cv = PenalizedGLM_CV(
+            loss="squared_error", penalty="l1", alpha_grid=[0.05, 0.2], cv=2,
+            device="cpu", compute_inference=True, inference_method="auto", **kw,
+        )
+        with pytest.raises(NotImplementedError):
+            cv.fit(X, y)
+        assert not getattr(cv, "_fitted", False)
+    assert called["folds"] == 0, "CV folds should not run when debiased cov_type/hac_maxlags is rejected"
+
+
+def test_issue180_refit_transition_clears_stale_state_and_preserves_other_routes():
+    X, y = _heteroskedastic_regression_data()
+    model = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device="cpu", solver="fista",
+        compute_inference=True, inference_method="debiased", cov_type="nonrobust",
+    ).fit(X, y)
+    assert model._fitted and model._inference_result is not None
+
+    # Rejected refit must clear stale fitted/inference state
+    model.set_params(cov_type="hc3")
+    with pytest.raises(NotImplementedError):
+        model.fit(X, y)
+    assert not model._fitted
+    assert model._inference_result is None
+
+    # post_selection_ols with HC3 and HAC must keep working
+    for kw in ({"cov_type": "hc3"}, {"cov_type": "hac", "hac_maxlags": 2}):
+        m_ps = ElasticNet(
+            alpha=0.05, l1_ratio=0.5, device="cpu", solver="fista",
+            compute_inference=True, inference_method="post_selection_ols", **kw,
+        ).fit(X, y)
+        assert m_ps._inference_result is not None
+        assert np.isfinite(m_ps._bse).all()
+
+    # compute_inference=False remains allowed even with hc3 / hac_maxlags
+    m_off = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device="cpu", solver="fista",
+        compute_inference=False, inference_method="debiased",
+        cov_type="hc3", hac_maxlags=2,
+    ).fit(X, y)
+    assert m_off._fitted and m_off._inference_result is None
+
+
+def test_issue180_formula_route_rejects_robust_debiased():
+    pd = pytest.importorskip("pandas")
+    pytest.importorskip("patsy")
+    X, y = _heteroskedastic_regression_data(n=80, p=3)
+    df = pd.DataFrame({"y": y, "x0": X[:, 0], "x1": X[:, 1], "x2": X[:, 2]})
+    model = PenalizedLinearRegression(
+        penalty="l1", alpha=0.1, device="cpu", solver="fista",
+        compute_inference=True, inference_method="debiased", cov_type="hc3",
+    )
+    with pytest.raises(NotImplementedError, match="nonrobust"):
+        model.fit(formula="y ~ x0 + x1 + x2", data=df)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+def test_issue180_debiased_covariance_contract_gpu(device):
+    if device == "cuda":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    X, y = _heteroskedastic_regression_data(n=100, p=4)
+
+    ok = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device=device, solver="fista",
+        max_iter=2000, tol=1e-7, compute_inference=True,
+        inference_method="debiased", cov_type="nonrobust",
+    ).fit(X, y)
+    assert ok._inference_result.cov_type == "nonrobust"
+    assert ok._inference_result.metadata.get("covariance_convention") == "nonrobust"
+    assert np.isfinite(ok._bse).all()
+
+    bad = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device=device, solver="fista",
+        compute_inference=True, inference_method="debiased", cov_type="hc3",
+    )
+    with pytest.raises(NotImplementedError, match="nonrobust"):
+        bad.fit(X, y)
+
+    bad_hac = ElasticNet(
+        alpha=0.1, l1_ratio=0.5, device=device, solver="fista",
+        compute_inference=True, inference_method="auto",
+        cov_type="nonrobust", hac_maxlags=2,
+    )
+    with pytest.raises(NotImplementedError, match="hac_maxlags"):
+        bad_hac.fit(X, y)
+
+
+# =============================================================================
+# Issue #181: GAM.fit explicit signature and strict rejection
+# =============================================================================
+
+
+def test_issue181_gam_fit_signature_is_explicit():
+    sig = inspect.signature(GAM.fit)
+    assert list(sig.parameters) == ["self", "X", "y", "sample_weight"]
+    assert all(p.kind != inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    assert sig.parameters["sample_weight"].default is None
+
+
+def test_issue181_gam_fit_rejects_sample_weight_and_unknown_kwargs_early(monkeypatch):
+    rng = np.random.default_rng(181)
+    X = rng.uniform(0.0, 1.0, size=(60, 2))
+    y = np.sin(2 * np.pi * X[:, 0]) + 0.5 * X[:, 1]
+
+    # Fit a baseline GAM first to verify state preservation on failed refit
+    fitted = GAM(n_splines=6, lam=1.0, device="cpu").fit(X, y)
+    coef_before = fitted.coef_.copy()
+    edf_before = float(fitted.edf_)
+    pred_before = fitted.predict(X).copy()
+
+    # sample_weight=None matches omitted sample_weight exactly
+    fitted_none = GAM(n_splines=6, lam=1.0, device="cpu").fit(X, y, sample_weight=None)
+    assert_allclose(fitted_none.coef_, coef_before, rtol=1e-12, atol=1e-12)
+
+    # Monkeypatch basis construction to prove early rejection
+    monkeypatch.setattr(
+        GAM,
+        "_build_basis",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("_build_basis must not run")),
+    )
+    monkeypatch.setattr(
+        gam_mod,
+        "penalized_ls",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("penalized_ls must not run")),
+    )
+
+    fresh = GAM(n_splines=6, lam=1.0, device="cpu")
+    for w in (np.ones(len(X)), np.linspace(0.5, 2.0, len(X)), np.array([0.0] + [1.0] * (len(X) - 1))):
+        with pytest.raises(NotImplementedError, match="sample_weight"):
+            fresh.fit(X, y, sample_weight=w)
+        assert not getattr(fresh, "_fitted", False)
+        assert fresh.coef_ is None
+
+        with pytest.raises(NotImplementedError, match="sample_weight"):
+            fitted.fit(X, y, sample_weight=w)
+        assert fitted._fitted
+        assert_allclose(fitted.coef_, coef_before, rtol=0, atol=0)
+        assert fitted.edf_ == edf_before
+
+    with pytest.raises(TypeError, match="bogus_arg"):
+        fresh.fit(X, y, bogus_arg=123)
+    assert not getattr(fresh, "_fitted", False)
+
+    with pytest.raises(TypeError, match="bogus_arg"):
+        fitted.fit(X, y, bogus_arg=123)
+    assert fitted._fitted
+    assert_allclose(fitted.coef_, coef_before, rtol=0, atol=0)
+
+    with pytest.raises(ValueError, match="y is required"):
+        fresh.fit(X, None)
+
+    # Restore _build_basis isn't needed for predict? predict calls _build_basis, so undo patch first
+    monkeypatch.undo()
+    assert_allclose(fitted.predict(X), pred_before, rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+def test_issue181_gam_fit_gpu(device):
+    if device == "cuda":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    rng = np.random.default_rng(181)
+    X = rng.uniform(0.0, 1.0, size=(50, 2))
+    y = np.sin(2 * np.pi * X[:, 0]) + X[:, 1]
+    model = GAM(n_splines=6, lam=1.0, device=device)
+    with pytest.raises(NotImplementedError, match="sample_weight"):
+        model.fit(X, y, sample_weight=np.ones(len(X)))
+    with pytest.raises(TypeError, match="extra_kw"):
+        model.fit(X, y, extra_kw=1)
+    model.fit(X, y, sample_weight=None)
+    assert model._fitted and np.isfinite(np.asarray(model.coef_)).all()
+
+
+# =============================================================================
+# Issue #217: Weighted KernelRidge and KernelRidgeCV
+# =============================================================================
+
+
+@pytest.mark.parametrize("target_mode", ["1d", "col", "multi"])
+@pytest.mark.parametrize("kernel,kparams", [
+    ("rbf", {"gamma": 0.5}),
+    ("linear", {}),
+    ("chi2", {"gamma": 1.5}),
+])
+def test_issue217_kernel_ridge_weighted_matches_analytic_and_sklearn(target_mode, kernel, kparams):
+    sk_krr = pytest.importorskip("sklearn.kernel_ridge").KernelRidge
+    rng = np.random.default_rng(217)
+    X = rng.uniform(0.2, 2.5, size=(24, 3))
+    y_1d = np.sin(X[:, 0]) + 0.4 * X[:, 1] - 0.2 * X[:, 2]
+    if target_mode == "1d":
+        y = y_1d
+    elif target_mode == "col":
+        y = y_1d[:, None]
+    else:
+        y = np.column_stack([y_1d, 0.5 * y_1d - X[:, 2], X[:, 0] ** 2])
+
+    w = rng.uniform(0.2, 3.0, size=len(X))
+    w[[2, 11]] = 0.0  # include exact zero weights
+    alpha = 0.35
+
+    model = KernelRidge(alpha=alpha, kernel=kernel, device="cpu", **kparams).fit(X, y, sample_weight=w)
+    K, expected_dual = _weighted_krr_analytic(X, y, alpha, sample_weight=w, metric=kernel, **kparams)
+    expected_pred = K @ expected_dual
+    if target_mode in ("1d", "col"):
+        expected_pred = expected_pred.ravel()
+
+    assert_allclose(model.dual_coef_, expected_dual, rtol=1e-10, atol=1e-11)
+    assert_allclose(model.dual_coef_[[2, 11]], 0.0, atol=0.0)
+    assert_allclose(model.predict(X), expected_pred, rtol=1e-10, atol=1e-11)
+
+    if kernel in ("rbf", "linear"):
+        ref = sk_krr(alpha=alpha, kernel=kernel, **kparams).fit(X, y, sample_weight=w)
+        ref_pred = ref.predict(X).ravel() if target_mode in ("1d", "col") else ref.predict(X)
+        assert_allclose(model.predict(X), ref_pred, rtol=1e-9, atol=1e-10)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 0.7])
+def test_issue217_kernel_ridge_zero_weight_exact_exclusion_and_scaling(alpha):
+    X = np.array([[-1.0, 0.2], [0.0, 0.5], [1.0, -0.3], [2.0, 0.8], [3.0, -0.5]])
+    y = np.array([0.0, 1.0, 99.0, 3.0, -1.0])
+    w = np.array([1.2, 0.8, 0.0, 2.5, 0.5])
+    pos = w > 0.0
+
+    weighted = KernelRidge(alpha=alpha, kernel="rbf", gamma=0.5, device="cpu").fit(X, y, sample_weight=w)
+    dropped = KernelRidge(alpha=alpha, kernel="rbf", gamma=0.5, device="cpu").fit(X[pos], y[pos], sample_weight=w[pos])
+    assert_allclose(weighted.predict(X), dropped.predict(X), rtol=1e-11, atol=1e-11)
+    assert_allclose(weighted.dual_coef_[~pos], 0.0, atol=0.0)
+
+    # Constant weight scaling equivalence: w = s <=> alpha / s
+    if alpha > 0.0:
+        scale = 4.0
+        w_const = np.full(len(X), scale)
+        scaled = KernelRidge(alpha=alpha, kernel="rbf", gamma=0.5, device="cpu").fit(X, y, sample_weight=w_const)
+        equiv = KernelRidge(alpha=alpha / scale, kernel="rbf", gamma=0.5, device="cpu").fit(X, y)
+        assert_allclose(scaled.predict(X), equiv.predict(X), rtol=1e-11, atol=1e-11)
+        assert_allclose(scaled.dual_coef_, equiv.dual_coef_, rtol=1e-11, atol=1e-11)
+
+
+def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
+    X = np.array([[0.0], [1.0], [2.0], [3.0]])
+    y = np.array([1.0, 2.0, 3.0, 4.0])
+    model = KernelRidge(alpha=0.5, device="cpu").fit(X, y)
+    dual_before = model.dual_coef_.copy()
+    pred_before = model.predict(X).copy()
+
+    invalid_weights = [
+        np.array([True, True, True, True]),
+        np.array([1.0 + 0j, 1.0, 1.0, 1.0]),
+        np.ones((4, 1)),
+        np.ones(3),
+        np.array([1.0, np.nan, 1.0, 1.0]),
+        np.array([1.0, np.inf, 1.0, 1.0]),
+        np.array([1.0, -0.1, 1.0, 1.0]),
+        np.zeros(4),
+        np.array([1e308, 1e308, 1.0, 1.0]),
+    ]
+    for bad_w in invalid_weights:
+        with pytest.raises(ValueError):
+            model.fit(X, y, sample_weight=bad_w)
+        assert_allclose(model.dual_coef_, dual_before, rtol=0, atol=0)
+        assert_allclose(model.predict(X), pred_before, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("multi_output", [False, True])
+def test_issue217_kernel_ridge_cv_weighted_matches_analytic_reference(multi_output):
+    rng = np.random.default_rng(2170)
+    n = 18
+    X = rng.normal(size=(n, 2))
+    y1 = np.sin(X[:, 0]) + 0.3 * X[:, 1]
+    y = np.column_stack([y1, -0.5 * X[:, 0] + X[:, 1] ** 2]) if multi_output else y1
+    w = rng.uniform(0.3, 2.5, size=n)
+    w[0] = 0.0  # single zero weight while every fold retains positive total weight
+    alphas = np.array([0.05, 0.5, 5.0])
+    cv_folds = 3
+    seed = 7
+
+    model = KernelRidgeCV(
+        alphas=alphas, kernel="rbf", gamma=0.6, cv=cv_folds,
+        random_state=seed, device="cpu",
+    ).fit(X, y, sample_weight=w)
+
+    # Independent analytic weighted CV reference
+    K = np.asarray(pairwise_kernels(X, metric="rbf", gamma=0.6, xp=np), dtype=np.float64)
+    y_2d = y[:, None] if y.ndim == 1 else y
+    indices = np.random.RandomState(seed).permutation(n)
+    folds = np.array_split(indices, cv_folds)
+    r = y_2d.shape[1]
+    mse_ref = np.empty((len(alphas), cv_folds, r))
+    r2_ref = np.empty_like(mse_ref)
+    for fi, val_idx in enumerate(folds):
+        tr_idx = np.setdiff1d(indices, val_idx)
+        w_tr, w_va = w[tr_idx], w[val_idx]
+        pos = w_tr > 0.0
+        sw = np.sqrt(w_tr[pos])
+        K_pp = K[np.ix_(tr_idx[pos], tr_idx[pos])]
+        K_vp = K[np.ix_(val_idx, tr_idx[pos])]
+        y_va = y_2d[val_idx]
+        y_va_mean = np.sum(w_va[:, None] * y_va, axis=0) / np.sum(w_va)
+        var_va = np.sum(w_va[:, None] * (y_va - y_va_mean) ** 2, axis=0) / np.sum(w_va)
+        for ai, a in enumerate(alphas):
+            A = (sw[:, None] * K_pp) * sw[None, :] + float(a) * np.eye(len(sw))
+            c_p = sw[:, None] * np.linalg.solve(A, sw[:, None] * y_2d[tr_idx[pos]])
+            pred = K_vp @ c_p
+            mse = np.sum(w_va[:, None] * (pred - y_va) ** 2, axis=0) / np.sum(w_va)
+            mse_ref[ai, fi] = mse
+            r2_ref[ai, fi] = 1.0 - mse / np.where(var_va > 0, var_va, 1.0)
+
+    mean_mse_ref = mse_ref.mean(axis=1)
+    best_idx = int(np.argmin(mean_mse_ref.mean(axis=1)))
+    assert model.alpha_ == pytest.approx(alphas[best_idx])
+    assert_allclose(model.cv_results_["mse_table"], mse_ref, rtol=1e-10, atol=1e-11)
+    assert_allclose(model.cv_results_["r2_table"], r2_ref, rtol=1e-10, atol=1e-11)
+    assert_allclose(model.best_score_, float(r2_ref[best_idx].mean()), rtol=1e-10)
+    _, expected_dual = _weighted_krr_analytic(X, y, model.alpha_, sample_weight=w, metric="rbf", gamma=0.6)
+    assert_allclose(model.dual_coef_, expected_dual, rtol=1e-10, atol=1e-11)
+
+
+def test_issue217_kernel_ridge_cv_auto_grid_scaling_and_zero_fold_rejection():
+    rng = np.random.default_rng(2171)
+    X = rng.normal(size=(16, 2))
+    y = np.sin(X[:, 0]) + 0.2 * X[:, 1]
+
+    # Constant weight scaling equivalence in CV
+    scale = 3.0
+    alphas = np.array([0.03, 0.3, 3.0])
+    m_scaled = KernelRidgeCV(alphas=alphas, gamma=0.5, cv=4, random_state=5, device="cpu").fit(
+        X, y, sample_weight=np.full(len(X), scale)
+    )
+    m_equiv = KernelRidgeCV(alphas=alphas / scale, gamma=0.5, cv=4, random_state=5, device="cpu").fit(X, y)
+    assert m_scaled.alpha_ == pytest.approx(m_equiv.alpha_ * scale)
+    assert_allclose(m_scaled.cv_results_["mse_table"], m_equiv.cv_results_["mse_table"], rtol=1e-10, atol=1e-11)
+    assert_allclose(m_scaled.predict(X), m_equiv.predict(X), rtol=1e-10, atol=1e-11)
+
+    # Automatic alpha grid with weighted input works and produces finite results
+    w = rng.uniform(0.5, 2.0, size=len(X))
+    w[0] = 0.0
+    m_auto = KernelRidgeCV(alphas=None, gamma=0.5, cv=4, random_state=5, device="cpu").fit(X, y, sample_weight=w)
+    assert np.isfinite(m_auto.alpha_) and m_auto.alpha_ > 0.0
+    assert np.isfinite(m_auto.predict(X)).all()
+
+    # Zero-weight validation fold must raise ValueError without corrupting prior fit
+    indices = np.random.RandomState(5).permutation(len(X))
+    first_fold = np.array_split(indices, 4)[0]
+    w_zero_fold = np.ones(len(X))
+    w_zero_fold[first_fold] = 0.0
+    dual_before = m_auto.dual_coef_.copy()
+    with pytest.raises(ValueError, match="fold"):
+        m_auto.fit(X, y, sample_weight=w_zero_fold)
+    assert_allclose(m_auto.dual_coef_, dual_before, rtol=0, atol=0)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+def test_issue217_weighted_kernel_ridge_and_cv_gpu_parity(device):
+    if device == "cuda":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    rng = np.random.default_rng(2172)
+    X = rng.normal(size=(20, 3))
+    y = np.column_stack([np.sin(X[:, 0]), X[:, 1] - 0.5 * X[:, 2]])
+    w = rng.uniform(0.4, 2.5, size=len(X))
+    w[3] = 0.0
+
+    cpu_kr = KernelRidge(alpha=0.4, kernel="rbf", gamma=0.5, device="cpu").fit(X, y, sample_weight=w)
+    gpu_kr = KernelRidge(alpha=0.4, kernel="rbf", gamma=0.5, device=device).fit(X, y, sample_weight=w)
+    assert_allclose(np.asarray(gpu_kr.dual_coef_), cpu_kr.dual_coef_, rtol=1e-9, atol=1e-10)
+    assert_allclose(gpu_kr.predict(X).get() if device == "cuda" else gpu_kr.predict(X).cpu().numpy(),
+                    cpu_kr.predict(X), rtol=1e-9, atol=1e-10)
+
+    cpu_cv = KernelRidgeCV(alphas=[0.05, 0.5, 5.0], gamma=0.5, cv=3, random_state=4, device="cpu").fit(
+        X, y, sample_weight=w
+    )
+    gpu_cv = KernelRidgeCV(alphas=[0.05, 0.5, 5.0], gamma=0.5, cv=3, random_state=4, device=device).fit(
+        X, y, sample_weight=w
+    )
+    assert gpu_cv.alpha_ == pytest.approx(cpu_cv.alpha_)
+    assert_allclose(gpu_cv.cv_results_["mse_table"], cpu_cv.cv_results_["mse_table"], rtol=1e-8, atol=1e-9)
+    assert_allclose(gpu_cv.dual_coef_, cpu_cv.dual_coef_, rtol=1e-8, atol=1e-9)
+
+
+# =============================================================================
+# Issue #219: Constructor gamma for chi2 / chi-squared in KernelRidge & CV
+# =============================================================================
+
+
+@pytest.mark.parametrize("cls", [KernelRidge, KernelRidgeCV])
+@pytest.mark.parametrize("metric", ["chi2", "chi-squared"])
+def test_issue219_chi2_gamma_forwarding_and_precedence(cls, metric):
+    X = np.array([[0.2, 0.5], [0.4, 1.5], [1.0, 2.0], [2.0, 0.8], [3.0, 3.0], [1.2, 0.4]])
+    y = np.array([0.0, 1.0, 0.5, 2.0, 1.0, 1.5])
+    base = {"kernel": metric, "device": "cpu"}
+    if cls is KernelRidgeCV:
+        base.update(alphas=[0.1, 1.0, 10.0], cv=2, random_state=0)
+    else:
+        base.update(alpha=0.8)
+
+    # 1. Explicit constructor gamma matches kernel_params={'gamma': ...}
+    by_ctor = cls(gamma=3.5, **base).fit(X, y)
+    by_dict = cls(gamma=None, kernel_params={"gamma": 3.5}, **base).fit(X, y)
+    assert_allclose(by_ctor.dual_coef_, by_dict.dual_coef_, rtol=1e-11, atol=1e-12)
+    assert_allclose(by_ctor.predict(X), by_dict.predict(X), rtol=1e-11, atol=1e-12)
+
+    # 2. Constructor gamma takes precedence over kernel_params['gamma']
+    override = cls(gamma=3.5, kernel_params={"gamma": 0.1}, **base).fit(X, y)
+    assert_allclose(override.dual_coef_, by_dict.dual_coef_, rtol=1e-11, atol=1e-12)
+
+    # 3. gamma=None with no kernel_params defaults to gamma=1.0
+    default_m = cls(gamma=None, **base).fit(X, y)
+    explicit_1 = cls(gamma=1.0, **base).fit(X, y)
+    assert_allclose(default_m.dual_coef_, explicit_1.dual_coef_, rtol=1e-11, atol=1e-12)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+@pytest.mark.parametrize("metric", ["chi2", "chi-squared"])
+def test_issue219_chi2_gamma_gpu_parity(device, metric):
+    if device == "cuda":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    X = np.array([[0.2, 0.5], [0.4, 1.5], [1.0, 2.0], [2.0, 0.8], [3.0, 3.0], [1.2, 0.4]])
+    y = np.array([0.0, 1.0, 0.5, 2.0, 1.0, 1.5])
+
+    cpu_kr = KernelRidge(alpha=0.8, kernel=metric, gamma=3.5, device="cpu").fit(X, y)
+    gpu_kr = KernelRidge(alpha=0.8, kernel=metric, gamma=3.5, device=device).fit(X, y)
+    assert_allclose(np.asarray(gpu_kr.dual_coef_), cpu_kr.dual_coef_, rtol=1e-9, atol=1e-10)
+
+    cpu_cv = KernelRidgeCV(alphas=[0.1, 1.0, 10.0], kernel=metric, gamma=3.5, cv=2, random_state=0, device="cpu").fit(X, y)
+    gpu_cv = KernelRidgeCV(alphas=[0.1, 1.0, 10.0], kernel=metric, gamma=3.5, cv=2, random_state=0, device=device).fit(X, y)
+    assert gpu_cv.alpha_ == pytest.approx(cpu_cv.alpha_)
+    assert_allclose(gpu_cv.cv_results_["mse_table"], cpu_cv.cv_results_["mse_table"], rtol=1e-8, atol=1e-9)
+
+
+# =============================================================================
+# Issue #233: Direct sparse Gaussian stopping='kkt' and converged_
+# =============================================================================
+
+
+@pytest.mark.parametrize("solver", ["fista", "fista_bb", "coordinate_descent"])
+@pytest.mark.parametrize("cls,ratio", [(Lasso, 1.0), (ElasticNet, 0.5), (ElasticNet, 0.0)])
+def test_issue233_direct_kkt_stopping_converges_and_certifies_residual(solver, cls, ratio):
+    rng = np.random.default_rng(233)
+    X = rng.normal(size=(150, 5))
+    y = 0.5 + X @ np.array([1.5, -0.8, 0.0, 0.4, 0.0]) + rng.normal(scale=0.3, size=150)
+    kw = {"l1_ratio": ratio} if cls is ElasticNet else {}
+    tol = 1e-6
+    model = cls(
+        alpha=0.1, solver=solver, stopping="kkt", device="cpu",
+        max_iter=5000, tol=tol, compute_inference=False, **kw,
+    ).fit(X, y)
+    assert model.converged_ is True
+    assert _kkt_residual(X, y, model.coef_, model.intercept_, 0.1, ratio) <= tol + 1e-10
+
+
+def test_issue233_ill_scaled_fista_exhausts_budget_and_warns_while_cd_converges():
+    X = np.diag([1000.0, 1.0])
+    y = np.array([1000.0, 1.0])
+
+    # CD converges cleanly under stopping='kkt'
+    m_cd = Lasso(
+        alpha=0.1, fit_intercept=False, solver="coordinate_descent",
+        stopping="kkt", device="cpu", max_iter=500, tol=1e-8,
+        compute_inference=False,
+    ).fit(X, y)
+    assert m_cd.converged_ is True
+    assert _kkt_residual(X, y, m_cd.coef_, 0.0, 0.1, 1.0) <= 1e-8 + 1e-12
+
+    # FISTA does NOT falsely stop at iter 2 under stopping='kkt'; exhausts 50 iters and warns
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        m_fista = Lasso(
+            alpha=0.1, fit_intercept=False, solver="fista",
+            stopping="kkt", device="cpu", max_iter=50, tol=1e-4,
+            compute_inference=False,
+        ).fit(X, y)
+    assert m_fista.n_iter_ == 50
+    assert m_fista.converged_ is False
+    assert any(w.category.__name__ == "ConvergenceWarning" for w in caught)
+
+
+def test_issue233_weighted_penalty_object_max_iter_zero_and_lassocv_kkt():
+    rng = np.random.default_rng(2331)
+    X = rng.normal(size=(100, 4))
+    y = 1.0 + X @ np.array([1.2, -0.7, 0.0, 0.3]) + rng.normal(scale=0.3, size=100)
+    w = rng.uniform(0.5, 2.5, size=100)
+
+    # Weighted ElasticNet KKT
+    m_w = ElasticNet(
+        alpha=0.1, l1_ratio=0.6, solver="fista", stopping="kkt",
+        device="cpu", max_iter=4000, tol=1e-6, compute_inference=False,
+    ).fit(X, y, sample_weight=w)
+    assert m_w.converged_ is True
+    assert _kkt_residual(X, y, m_w.coef_, m_w.intercept_, 0.1, 0.6, w) <= 1e-6 + 1e-10
+
+    # Penalty objects via PenalizedLinearRegression
+    for pen, ratio in ((L1Penalty(alpha=0.1), 1.0), (ElasticNetPenalty(alpha=0.1, l1_ratio=0.5), 0.5)):
+        m_pen = PenalizedLinearRegression(
+            penalty=pen, solver="fista", stopping="kkt", device="cpu",
+            max_iter=4000, tol=1e-6, compute_inference=False,
+        ).fit(X, y)
+        assert m_pen.converged_ is True
+        assert _kkt_residual(X, y, m_pen.coef_, m_pen.intercept_, 0.1, ratio) <= 1e-6 + 1e-10
+
+    # max_iter=0 with large alpha where coef=0 is KKT-optimal -> converged_=True
+    m_zero_ok = Lasso(
+        alpha=100.0, solver="fista", stopping="kkt", device="cpu",
+        max_iter=0, tol=1e-4, compute_inference=False,
+    ).fit(X, y)
+    assert m_zero_ok.converged_ is True and m_zero_ok.n_iter_ == 0
+
+    # max_iter=0 with small alpha where coef=0 is NOT KKT-optimal -> converged_=False + warning
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        m_zero_bad = Lasso(
+            alpha=0.01, solver="fista", stopping="kkt", device="cpu",
+            max_iter=0, tol=1e-4, compute_inference=False,
+        ).fit(X, y)
+    assert m_zero_bad.converged_ is False and m_zero_bad.n_iter_ == 0
+    assert any(w.category.__name__ == "ConvergenceWarning" for w in caught)
+
+    # LassoCV propagates converged_ from final refit
+    lcv = LassoCV(
+        alphas=[0.05, 0.2], cv=2, solver="fista", stopping="kkt",
+        device="cpu", max_iter=4000, tol=1e-6, random_state=3,
+        compute_inference=False,
+    ).fit(X, y)
+    assert lcv.converged_ is True
+    assert lcv.estimator_.converged_ is True
+    assert _kkt_residual(X, y, lcv.coef_, lcv.intercept_, lcv.alpha_, 1.0) <= 1e-6 + 1e-10
+
+
+def test_issue233_unsupported_stopping_combinations_raise_value_error():
+    rng = np.random.default_rng(2332)
+    X = rng.normal(size=(40, 3))
+    y = X[:, 0] + rng.normal(scale=0.2, size=40)
+    y_bin = (y > 0).astype(float)
+
+    for bad_model, target in [
+        (Lasso(alpha=0.1, solver="admm", stopping="kkt", device="cpu", compute_inference=False), y),
+        (LassoCV(alphas=[0.1, 0.2], cv=2, solver="admm", stopping="kkt", device="cpu", compute_inference=False), y),
+        (PenalizedLinearRegression(penalty="l2", alpha=0.1, solver="fista", stopping="kkt", device="cpu", compute_inference=False), y),
+        (PenalizedLogisticRegression(penalty="l1", alpha=0.1, solver="fista", stopping="kkt", device="cpu", compute_inference=False), y_bin),
+        (Lasso(alpha=0.1, solver="fista", stopping="invalid_rule", device="cpu", compute_inference=False), y),
+    ]:
+        with pytest.raises(ValueError, match="stopping"):
+            bad_model.fit(X, target)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+def test_issue233_gpu_fista_kkt_stopping(device):
+    if device == "cuda":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    rng = np.random.default_rng(2333)
+    X = rng.normal(size=(120, 4))
+    y = 0.5 + X @ np.array([1.5, -0.8, 0.0, 0.4]) + rng.normal(scale=0.3, size=120)
+
+    tol = 1e-6
+    for cls, kw in ((Lasso, {}), (ElasticNet, {"l1_ratio": 0.5})):
+        model = cls(
+            alpha=0.1, solver="fista", stopping="kkt", device=device,
+            max_iter=4000, tol=tol, compute_inference=False, **kw,
+        ).fit(X, y)
+        assert model.converged_ is True
+        ratio = kw.get("l1_ratio", 1.0)
+        assert _kkt_residual(X, y, model.coef_, model.intercept_, 0.1, ratio) <= tol + 1e-9
+
+    # Ill-scaled diagonal fixture exhausts finite budget and warns on GPU too
+    X_ill = np.diag([1000.0, 1.0])
+    y_ill = np.array([1000.0, 1.0])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        m_ill = Lasso(
+            alpha=0.1, fit_intercept=False, solver="fista", stopping="kkt",
+            device=device, max_iter=50, tol=1e-4, compute_inference=False,
+        ).fit(X_ill, y_ill)
+    assert m_ill.n_iter_ == 50
+    assert m_ill.converged_ is False
+    assert any(w.category.__name__ == "ConvergenceWarning" for w in caught)
+
+
+# =============================================================================
+# Issue #234: admm_rho validation and forwarding
+# =============================================================================
+
+
+@pytest.mark.parametrize("bad_rho", [0, 0.0, -1.0, np.nan, np.inf, -np.inf, True, False, np.bool_(True), "1.0"])
+def test_issue234_invalid_admm_rho_rejected_everywhere(bad_rho):
+    with pytest.raises(ValueError, match="admm_rho"):
+        Lasso(admm_rho=bad_rho, device="cpu", compute_inference=False)
+    with pytest.raises(ValueError, match="admm_rho"):
+        LassoCV(admm_rho=bad_rho, device="cpu", compute_inference=False)
+
+    X = np.eye(4)
+    y = np.ones(4)
+    from statgpu.losses import get_loss
+
+    with pytest.raises(ValueError, match="rho"):
+        admm_solver(get_loss("squared_error"), L1Penalty(0.1), X, y, rho=bad_rho)
+
+
+@pytest.mark.parametrize("rho", [0.1, 2.5, 10.0])
+def test_issue234_admm_rho_forwarded_and_reaches_optimum(monkeypatch, rho):
+    from statgpu import solvers
+    clone = pytest.importorskip("sklearn.base").clone
+
+    rng = np.random.default_rng(234)
+    X = rng.normal(size=(120, 4))
+    y = 0.5 + X @ np.array([1.5, -0.8, 0.0, 0.4]) + rng.normal(scale=0.3, size=120)
+
+    seen_rhos = []
+    orig_admm = solvers.admm_solver
+
+    def spy_admm(*args, **kwargs):
+        seen_rhos.append(kwargs.get("rho"))
+        return orig_admm(*args, **kwargs)
+
+    monkeypatch.setattr(solvers, "admm_solver", spy_admm)
+
+    m = Lasso(alpha=0.1, solver="admm", admm_rho=rho, device="cpu", max_iter=3000, tol=1e-9, compute_inference=False)
+    m_cloned = clone(m)
+    assert m_cloned.get_params()["admm_rho"] == rho
+    m_cloned.fit(X, y)
+    assert seen_rhos[-1] == rho
+    assert _kkt_residual(X, y, m_cloned.coef_, m_cloned.intercept_, 0.1, 1.0) < 1e-6
+
+    lcv = LassoCV(
+        alphas=[0.05, 0.2], cv=2, solver="admm", admm_rho=rho,
+        device="cpu", max_iter=3000, tol=1e-9, random_state=4,
+        compute_inference=False,
+    ).fit(X, y)
+    assert seen_rhos[-1] == rho
+    assert _kkt_residual(X, y, lcv.coef_, lcv.intercept_, lcv.alpha_, 1.0) < 1e-6
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("device", ["cuda", "torch"])
+def test_issue234_admm_rho_gpu(monkeypatch, device):
+    if device == "cuda":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    from statgpu import solvers
+
+    rng = np.random.default_rng(2340)
+    X = rng.normal(size=(100, 4))
+    y = 0.5 + X @ np.array([1.5, -0.8, 0.0, 0.4]) + rng.normal(scale=0.3, size=100)
+
+    seen_rhos = []
+    orig_admm = solvers.admm_solver
+
+    def spy_admm(*args, **kwargs):
+        seen_rhos.append(kwargs.get("rho"))
+        return orig_admm(*args, **kwargs)
+
+    monkeypatch.setattr(solvers, "admm_solver", spy_admm)
+    m = Lasso(alpha=0.1, solver="admm", admm_rho=3.5, device=device, max_iter=3000, tol=1e-8, compute_inference=False).fit(X, y)
+    assert seen_rhos[-1] == 3.5
+    assert _kkt_residual(X, y, m.coef_, m.intercept_, 0.1, 1.0) < 1e-5
+
+
+# =============================================================================
+# Issue #184: KDE confidence_level NaN / domain / bool guard
+# =============================================================================
+
+
+@pytest.mark.parametrize("level", _INVALID_UNIT_INTERVAL)
+@pytest.mark.parametrize("route", ["ci_normal", "ci_bootstrap", "bootstrap_direct"])
+def test_issue184_kde_confidence_level_rejected_before_fit(monkeypatch, level, route):
+    x = np.linspace(-2.0, 2.0, 30)
+    grid = np.linspace(-1.0, 1.0, 10)
+    monkeypatch.setattr(
+        kde_mod,
+        "fit_kde",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("fit_kde must not run for invalid confidence_level")),
+    )
+    with pytest.raises(ValueError, match=r"confidence_level must be finite and in \(0, 1\)"):
+        if route == "ci_normal":
+            kde_confidence_interval(x, grid, confidence_level=level, method="normal", backend="numpy")
+        elif route == "ci_bootstrap":
+            kde_confidence_interval(x, grid, confidence_level=level, method="bootstrap", n_resamples=10, backend="numpy")
+        else:
+            kde_bootstrap_confidence_interval(x, grid, confidence_level=level, n_resamples=10, backend="numpy")
+
+
+@pytest.mark.parametrize("level", [0.95, np.float64(0.9), 1e-6, 1.0 - 1e-6])
+def test_issue184_kde_valid_confidence_levels_cpu_and_torch_cpu(level):
+    rng = np.random.default_rng(184)
+    x = rng.normal(size=60)
+    grid = np.linspace(-2.0, 2.0, 15)
+    res = kde_confidence_interval(x, grid, confidence_level=level, method="normal", backend="numpy")
+    assert np.isfinite(res.lower).all() and np.isfinite(res.upper).all()
+    assert np.all(res.upper >= res.lower)
+
+    res_b = kde_bootstrap_confidence_interval(
+        x, grid, confidence_level=level, n_resamples=20, random_state=7, backend="numpy"
+    )
+    assert np.isfinite(res_b.lower).all() and np.isfinite(res_b.upper).all()
+    assert np.all(res_b.upper >= res_b.lower)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("backend", ["cupy", "torch"])
+def test_issue184_kde_confidence_level_gpu(backend):
+    if backend == "cupy":
+        _require_cupy_gpu()
+    else:
+        _require_torch_gpu()
+    rng = np.random.default_rng(1840)
+    x = rng.normal(size=50)
+    grid = np.linspace(-2.0, 2.0, 10)
+    with pytest.raises(ValueError, match="confidence_level"):
+        kde_confidence_interval(x, grid, confidence_level=np.nan, backend=backend)
+    with pytest.raises(ValueError, match="confidence_level"):
+        kde_bootstrap_confidence_interval(x, grid, confidence_level=np.nan, n_resamples=10, backend=backend)
+    res = kde_confidence_interval(x, grid, confidence_level=0.95, backend=backend)
+    assert np.isfinite(res.lower).all() and np.isfinite(res.upper).all() and np.all(res.upper >= res.lower)
+
+
+# =============================================================================
+# Issue #210: Multiple-testing alpha NaN / domain / bool guard
+# =============================================================================
+
+
+@pytest.mark.parametrize("alpha", _INVALID_UNIT_INTERVAL)
+@pytest.mark.parametrize("method", ["bh", "by", "holm", "bonferroni", "hochberg"])
+def test_issue210_multiple_testing_alpha_rejected_all_methods(alpha, method):
+    pvals = np.array([0.01, 0.04, 0.2, 0.8])
+    with pytest.raises(ValueError, match=r"alpha must be finite and in \(0, 1\)"):
+        adjust_pvalues(pvals, method=method, alpha=alpha, backend="numpy")
+    with pytest.raises(ValueError, match=r"alpha must be finite and in \(0, 1\)"):
+        multipletests(pvals, alpha=alpha, method=method, backend="numpy")
+
+
+@pytest.mark.parametrize("alpha", _INVALID_UNIT_INTERVAL)
+def test_issue210_estimator_adjust_pvalues_validates_alpha_before_casting(monkeypatch, alpha):
+    X = np.random.default_rng(210).normal(size=(30, 3))
+    y = 1.0 + 2.0 * X[:, 0] + np.random.default_rng(211).normal(scale=0.3, size=30)
+    est = LinearRegression(device="cpu").fit(X, y)
+
+    monkeypatch.setattr(
+        LinearRegression,
+        "_cast_inference_array",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("_cast_inference_array must not run for invalid alpha")),
+    )
+    with pytest.raises(ValueError, match=r"alpha must be finite and in \(0, 1\)"):
+        est.adjust_pvalues(alpha=alpha)
+    with pytest.raises(ValueError, match=r"alpha must be finite and in \(0, 1\)"):
+        est.adjust_pvalues(pvalues=np.array([0.01, 0.2]), alpha=alpha)
+
+
+def test_issue210_multiple_testing_axis_scalar_and_torch_cpu():
+    pvals_2d = np.array([[0.001, 0.04, 0.5], [0.2, 0.02, 0.9]])
+    with pytest.raises(ValueError, match="alpha"):
+        adjust_pvalues(pvals_2d, method="bh", alpha=np.nan, axis=1, backend="numpy")
+    with pytest.raises(ValueError, match="alpha"):
+        adjust_pvalues(0.02, method="holm", alpha=np.nan, backend="numpy")
+
+    reject, adj = adjust_pvalues(pvals_2d, method="bh", alpha=0.05, axis=1, backend="numpy")
+    assert adj.shape == pvals_2d.shape and reject.shape == pvals_2d.shape
+
+    torch = pytest.importorskip("torch")
+    t_p = torch.tensor([0.01, 0.04, 0.5], dtype=torch.float64)
+    with pytest.raises(ValueError, match="alpha"):
+        adjust_pvalues(t_p, method="bh", alpha=np.nan, backend="torch")
+    rej_t, adj_t = adjust_pvalues(t_p, method="bh", alpha=0.05, backend="torch")
+    assert tuple(adj_t.shape) == (3,) and tuple(rej_t.shape) == (3,)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("backend", ["cupy", "torch"])
+def test_issue210_multiple_testing_gpu(backend):
+    pvals = np.array([0.005, 0.03, 0.2, 0.7])
+    if backend == "cupy":
+        cp = _require_cupy_gpu()
+        arr = cp.asarray(pvals)
+    else:
+        torch = _require_torch_gpu()
+        arr = torch.tensor(pvals, dtype=torch.float64, device="cuda")
+
+    with pytest.raises(ValueError, match="alpha"):
+        adjust_pvalues(arr, method="bh", alpha=np.nan, backend=backend)
+    with pytest.raises(ValueError, match="alpha"):
+        multipletests(arr, alpha=np.nan, method="holm", backend=backend)
+    rej, adj = adjust_pvalues(arr, method="bh", alpha=0.05, backend=backend)
+    assert tuple(adj.shape) == (4,) and tuple(rej.shape) == (4,)
+
+
+# =============================================================================
+# Issue #235: Knockoff q NaN / domain / bool guard
+# =============================================================================
+
+_KNOCKOFF_ROUTES = [
+    pytest.param(fixed_x_knockoff_filter, {}, id="fixed-fn"),
+    pytest.param(model_x_knockoff_filter, {}, id="model-fn"),
+    pytest.param(knockoff_filter, {"knockoff_type": "fixed_x"}, id="unified-fixed"),
+    pytest.param(knockoff_filter, {"knockoff_type": "model_x"}, id="unified-model"),
+    pytest.param(FixedXKnockoffSelector, {}, id="fixed-sel"),
+    pytest.param(KnockoffSelector, {"knockoff_type": "fixed_x"}, id="sel-fixed"),
+    pytest.param(KnockoffSelector, {"knockoff_type": "model_x"}, id="sel-model"),
+]
+
+
+@pytest.mark.parametrize("entrypoint,branch", _KNOCKOFF_ROUTES)
+@pytest.mark.parametrize("fdr_control", ["knockoff_plus", "knockoff"])
+@pytest.mark.parametrize("q", _INVALID_UNIT_INTERVAL)
+def test_issue235_knockoff_invalid_q_rejected_before_work(monkeypatch, entrypoint, branch, fdr_control, q):
+    X, y, Xk = _centered_knockoff_pair()
+    for name in ("_build_fixed_x_knockoffs", "_build_model_x_knockoffs", "_compute_w_statistics"):
+        monkeypatch.setattr(
+            _knockoff,
+            name,
+            lambda *a, **k: (_ for _ in ()).throw(AssertionError(f"{name} must not run for invalid q")),
+        )
+    with pytest.raises(ValueError, match=r"q must be finite and strictly between 0 and 1"):
+        if inspect.isclass(entrypoint):
+            entrypoint(q=q, fdr_control=fdr_control, backend="numpy", **branch).fit(X, y, Xk=Xk)
+        else:
+            entrypoint(X, y, Xk=Xk, q=q, fdr_control=fdr_control, backend="numpy", **branch)
+
+
+@pytest.mark.parametrize("q", _INVALID_UNIT_INTERVAL)
+def test_issue235_knockoff_threshold_helper_rejects_invalid_q(q):
+    W = np.array([3.0, -1.0, 2.0, 0.5])
+    with pytest.raises(ValueError, match=r"q must be finite and strictly between 0 and 1"):
+        _knockoff_utils._knockoff_threshold_and_path(W, q=q, offset=1)
+
+
+def test_issue235_knockoff_torch_cpu_invalid_q_rejected():
+    torch = pytest.importorskip("torch")
+    X, y, Xk = _centered_knockoff_pair()
+    Xt, yt, Xkt = [torch.as_tensor(a, device="cpu") for a in (X, y, Xk)]
+    with pytest.raises(ValueError, match="q must be finite"):
+        fixed_x_knockoff_filter(Xt, yt, Xk=Xkt, q=np.nan, backend="torch")
+    with pytest.raises(ValueError, match="q must be finite"):
+        model_x_knockoff_filter(Xt, yt, Xk=Xkt, q=np.nan, backend="torch")
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("backend", ["cupy", "torch"])
+def test_issue235_knockoff_q_guard_gpu(backend):
+    X, y, Xk = _centered_knockoff_pair()
+    if backend == "cupy":
+        cp = _require_cupy_gpu()
+        Xg, yg, Xkg = cp.asarray(X), cp.asarray(y), cp.asarray(Xk)
+    else:
+        torch = _require_torch_gpu()
+        Xg = torch.tensor(X, dtype=torch.float64, device="cuda")
+        yg = torch.tensor(y, dtype=torch.float64, device="cuda")
+        Xkg = torch.tensor(Xk, dtype=torch.float64, device="cuda")
+
+    with pytest.raises(ValueError, match="q must be finite"):
+        fixed_x_knockoff_filter(Xg, yg, Xk=Xkg, q=np.nan, backend=backend)
+    res = fixed_x_knockoff_filter(Xg, yg, Xk=Xkg, q=0.2, backend=backend)
+    assert res.q == 0.2 and res.backend == backend and np.isfinite(res.W).all()

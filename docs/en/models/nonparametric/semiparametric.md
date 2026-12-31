@@ -1,7 +1,7 @@
 # GAM (Generalized Additive Model)
 
 > Language: English  
-> Last updated: 2026-12-30
+> Last updated: 2026-12-31
 > This page: Model documentation  
 > Switch: [Chinese](../../../cn/models/nonparametric/semiparametric.md)
 
@@ -190,9 +190,9 @@ Methods: `fit(X, y)` returns `self`; `predict(X)` returns predictions; `summary(
 
 The [complete method and output reference](../../reference/survival-smoothing-api.md#gam)
 includes exact call signatures, summary dictionary keys, inherited-helper
-boundaries, and parameter-change behavior. Only `X` and `y` are used by `fit`;
-extra fit keywords currently do not enable additional capabilities and should
-be omitted. In particular, passing `sample_weight` does not produce a weighted fit.
+boundaries, and parameter-change behavior. Only unweighted fitting is supported:
+passing a non-`None` `sample_weight` raises `NotImplementedError`, and unknown
+fit keyword arguments raise `TypeError`.
 
 Algorithm sources: [GAM](../../../../statgpu/semiparametric/_gam.py), [penalized least squares and GCV](../../../../statgpu/nonparametric/splines/_penalized.py), [basis construction](../../../../statgpu/nonparametric/splines/_bspline_basis.py), and [shared estimator methods](../../../../statgpu/_base.py).
 

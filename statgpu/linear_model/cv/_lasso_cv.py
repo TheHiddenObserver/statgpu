@@ -130,9 +130,10 @@ class LassoCV(CVEstimatorBase):
     tol : float, default=0.0001
         Convergence tolerance for CV solves and final fitting.
     stopping : str, default='coef_delta'
-        Final-refit request only; current direct Gaussian stopping does not
-        honor the kkt setting. It does not select the CV path stopping
-        check.
+        Final-refit convergence criterion ('coef_delta' or 'kkt') forwarded
+        to the final direct Lasso fit; it does not change the CV path stopping
+        check. ``stopping='kkt'`` requires a compatible direct solver
+        ('auto', 'fista', 'fista_bb', or 'coordinate_descent').
     solver : str, default='fista'
         Final full-data Lasso solver; does not choose the CV solver.
     cpu_solver : str or None, default=None
@@ -153,8 +154,9 @@ class LassoCV(CVEstimatorBase):
         Optional compatible final-refit Lipschitz bound; not a CV-path
         control.
     admm_rho : float, default=1.0
-        Forwarded to final Lasso; currently ignored by unified ADMM, which
-        starts at rho=1.0.
+        Finite positive initial ADMM penalty parameter forwarded to the final
+        Lasso fit when ``solver='admm'``. The direct squared-error Cholesky
+        solve keeps rho fixed at this value.
     gpu_memory_cleanup : bool, default=False
         Request best-effort GPU cache cleanup for final fitting.
     random_state : int or None, default=None
@@ -268,8 +270,10 @@ class LassoCV(CVEstimatorBase):
         # Preserve the public spelling for get_params()/clone. The installed
         # compatibility layer owns the private runtime normalization.
         self.inference_method = str(inference_method)
+        from statgpu.solvers._admm import _validate_admm_rho
+
         self.lipschitz_L = lipschitz_L
-        self.admm_rho = float(admm_rho)
+        self.admm_rho = _validate_admm_rho(admm_rho, name="admm_rho")
         self.gpu_memory_cleanup = bool(gpu_memory_cleanup)
         self.gpu_cv_mixed_precision = bool(gpu_cv_mixed_precision)
 
@@ -282,6 +286,7 @@ class LassoCV(CVEstimatorBase):
         self.coef_ = None
         self.intercept_ = None
         self.n_iter_ = None
+        self.converged_ = None
         self.estimator_ = None
         self.cv_solver_ = None
 
@@ -297,6 +302,7 @@ class LassoCV(CVEstimatorBase):
         self.coef_ = None
         self.intercept_ = None
         self.n_iter_ = None
+        self.converged_ = None
         self.estimator_ = None
         self.cv_solver_ = None
         for attr in (
@@ -463,6 +469,28 @@ class LassoCV(CVEstimatorBase):
         from statgpu.linear_model.wrappers._lasso import _select_lasso_alpha_cv, Lasso
 
         self._reset_cv_fit_state()
+        _stop = str(
+            getattr(self, "_stopping", getattr(self, "stopping", "coef_delta"))
+        ).strip().lower()
+        if _stop not in ("coef_delta", "kkt"):
+            raise ValueError(
+                f"stopping must be 'coef_delta' or 'kkt' for LassoCV final refit, "
+                f"got {self.stopping!r}."
+            )
+        _final_solver = str(
+            getattr(self, "_solver", getattr(self, "solver", "fista"))
+        ).strip().lower()
+        if _stop == "kkt" and _final_solver not in (
+            "auto",
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+        ):
+            raise ValueError(
+                f"stopping='kkt' is not supported for LassoCV final solver="
+                f"{_final_solver!r}; use solver in "
+                f"{{'auto', 'fista', 'fista_bb', 'coordinate_descent'}}."
+            )
         device_name = self._get_compute_device().value
         effective_cv_solver = self._resolve_cv_solver(device_name)
         X_cv, y_cv, sample_weight_cv = self._prepare_cv_inputs_for_resolved_device(
@@ -536,6 +564,7 @@ class LassoCV(CVEstimatorBase):
         self.coef_ = np.asarray(estimator.coef_)
         self.intercept_ = estimator.intercept_
         self.n_iter_ = getattr(estimator, 'n_iter_', None)
+        self.converged_ = getattr(estimator, 'converged_', None)
         self.cv_solver_ = effective_cv_solver
 
         inference_result = getattr(estimator, "_inference_result", None)
