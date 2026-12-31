@@ -59,14 +59,6 @@ def _require_torch_gpu():
     pytest.skip("Torch CUDA unavailable")
 
 
-def _to_host(arr):
-    if hasattr(arr, "get"):
-        return arr.get()
-    if hasattr(arr, "detach"):
-        return arr.detach().cpu().numpy()
-    return np.asarray(arr)
-
-
 # =============================================================================
 # Issue #186: Preserve NaN observations in native PDF / PMF methods
 # =============================================================================
@@ -290,6 +282,12 @@ def test_issue201_direct_fallback_lentz_and_newton_edges():
     assert bool(torch.all(torch.isnan(sf._betaincinv_newton(float("inf"), 1.0, q_big))))
     assert bool(torch.all(torch.isnan(sf.betaincinv(float("inf"), 1.0, q_big))))
 
+    # Adjacent-float stall guard: _betaincinv_newton terminates strictly inside (0, 1)
+    # even when the mathematical root 1 - 1e-20 rounds to 1.0 in float64.
+    got_stall = float(sf._betaincinv_newton(1.0, 0.05, 0.9))
+    assert got_stall < 1.0
+    assert_allclose(got_stall, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
+
 
 @pytest.mark.parametrize("use_lut", [True, False])
 def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
@@ -316,10 +314,11 @@ def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
         assert got < 1.0
         # Near x=1, 1.0 - x is bounded below by float64 ULP around 1.0 (~1.1e-16).
         assert_allclose(1.0 - got, 1.0 - ref, rtol=1e-8, atol=1e-15)
-    # At q=0.9, exact 1 - x = 1e-20 rounds to 1.0 in float64 (SciPy LUT may return 1.0),
-    # while use_lut=False must terminate cleanly at nextafter(1.0, 0.0) < 1.0 without stalling.
+    # At q=0.9, exact 1 - x = 1e-20 rounds to 1.0 in float64 (SciPy LUT or a future
+    # native torch.special.betaincinv may return 1.0), while the Newton fallback must
+    # terminate cleanly at nextafter(1.0, 0.0) < 1.0 without stalling.
     got_09 = float(beta_dist.ppf(0.9, a=1.0, b=0.05))
-    if not use_lut:
+    if not use_lut and not hasattr(torch.special, "betaincinv"):
         assert got_09 < 1.0
     assert_allclose(got_09, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
 
@@ -377,7 +376,7 @@ def test_issue201_torch_cuda_ordinary_and_small_shape_tails(use_lut):
     assert got_08 < 1.0
     assert_allclose(1.0 - got_08, 1.0 - float(stats.beta.ppf(0.8, 1.0, 0.05)), rtol=1e-8, atol=1e-15)
     got_09 = float(beta_dist.ppf(torch.tensor([0.9], dtype=torch.float64, device="cuda"), a=1.0, b=0.05).detach().cpu().item())
-    if not use_lut:
+    if not use_lut and not hasattr(torch.special, "betaincinv"):
         assert got_09 < 1.0
     assert_allclose(got_09, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
 
