@@ -811,8 +811,12 @@ def test_issue231_pandas_inputs_supported_across_smoothing_and_splines():
     class _FakeNonPandas:
         __module__ = "pandas_like"
 
+    class _FakeNoneModule:
+        __module__ = None
+
     assert _is_pandas_object(_FakePandas3())
     assert not _is_pandas_object(_FakeNonPandas())
+    assert not _is_pandas_object(_FakeNoneModule())
 
     X_np = np.array([[-1.0, 0.0], [0.0, 2.0], [1.0, -1.0], [2.0, 1.0], [0.5, 0.5]])
     y_np = np.arange(5.0)
@@ -927,14 +931,14 @@ def test_issue231_auto_backend_from_device_strict_no_silent_fallback(monkeypatch
         import torch
         # Even if Torch CUDA IS available, explicit device='cuda' must NOT silently switch to Torch
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-        with pytest.raises(RuntimeError, match="cupy CUDA"):
-            _kernel_common._auto_backend_from_device("cuda", prefer_torch=False)
+        with pytest.raises(RuntimeError, match="device='cuda' requires a working cupy CUDA"):
+            _kernel_common._auto_backend_from_device(Device.CUDA, prefer_torch=False)
         monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-        with pytest.raises(RuntimeError, match="torch CUDA"):
-            _kernel_common._auto_backend_from_device("cuda", prefer_torch=True)
+        with pytest.raises(RuntimeError, match="device='cuda' requires a working torch CUDA"):
+            _kernel_common._auto_backend_from_device(Device.CUDA, prefer_torch=True)
     except ImportError:
-        with pytest.raises(RuntimeError, match="cupy CUDA"):
-            _kernel_common._auto_backend_from_device("cuda", prefer_torch=False)
+        with pytest.raises(RuntimeError, match="device='cuda' requires a working cupy CUDA"):
+            _kernel_common._auto_backend_from_device(Device.CUDA, prefer_torch=False)
     with pytest.raises(RuntimeError, match="device='torch'"):
         _kernel_common._auto_backend_from_device("torch")
 

@@ -337,7 +337,7 @@ transformation step.
 | `knots` | `'uniform'` | Knot placement: `'uniform'`, `'quantile'`, or an array of shape `(n_knots, n_features)` |
 | `include_bias` | `True` | If `True`, include all basis functions (including the redundant one from partition-of-unity) |
 | `extrapolation` | `'constant'` | `'error'`, `'constant'` (clamp), `'linear'` (boundary tangent), or `'continue'` (continue the boundary polynomial piece) |
-| `device` | `'auto'` | Requested device: `'cpu'` (NumPy), `'cuda'` (CuPy CUDA), `'torch'` (Torch CUDA), or `'auto'`; explicit accelerators raise if unavailable, while `'auto'` preserves native Torch/CuPy tensor placement. |
+| `device` | `'auto'` | Requested device: `'cpu'` (NumPy), `'cuda'` (CuPy CUDA), `'torch'` (Torch CUDA), or `'auto'`; explicit accelerators raise if unavailable, while `'auto'` preserves native Torch/CuPy tensor placement when the global device policy is also `'auto'`. |
 | `n_jobs` | `None` | Shared estimator option; does not parallelize basis construction. |
 
 ## Advanced: construct basis matrices directly

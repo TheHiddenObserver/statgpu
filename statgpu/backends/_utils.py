@@ -146,8 +146,8 @@ def _to_float_scalar(x: Any) -> float:
 def _is_pandas_object(value: Any) -> bool:
     """Return True if *value* (or any class in its MRO) belongs to pandas."""
     for cls in type(value).__mro__:
-        mod = getattr(cls, "__module__", "")
-        if mod == "pandas" or mod.startswith("pandas."):
+        mod = getattr(cls, "__module__", None)
+        if isinstance(mod, str) and (mod == "pandas" or mod.startswith("pandas.")):
             return True
     return False
 

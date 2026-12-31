@@ -89,7 +89,7 @@ def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
             except Exception:
                 pass
             raise RuntimeError(
-                f"device='{device}' requires a working torch CUDA backend; "
+                f"device='{raw}' requires a working torch CUDA backend; "
                 "no CPU fallback is performed. Use device='auto' for automatic selection."
             )
         try:
@@ -99,7 +99,7 @@ def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
         except Exception:
             pass
         raise RuntimeError(
-            f"device='{device}' requires a working cupy CUDA backend; "
+            f"device='{raw}' requires a working cupy CUDA backend; "
             "no CPU or Torch fallback is performed. Use device='auto' for automatic selection."
         )
     if d != "auto":
