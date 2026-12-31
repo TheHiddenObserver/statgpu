@@ -1,7 +1,7 @@
 # 估计器共享 API
 
 > 语言：中文  
-> 最后更新：2026-10-17  
+> 最后更新：2026-12-30  
 > 切换：[English](../../en/reference/estimator-api.md)
 
 本页说明继承自 `BaseEstimator` 的方法。类上有这些方法，不代表相应模型一定提供系数 p 值或缓存训练数组。模型覆盖的方法及其拟合结果以模型专属参考为准。这些辅助方法不会自动重拟合模型、判断重采样方案是否科学合理，也不会自动修正变量选择的不确定性。
@@ -63,7 +63,7 @@ model.bootstrap_statistic(
 | `*arrays` | 一个或多个非空数组，第一轴长度一致。单数组传入 `data`，不要包装成 `(data,)`。省略时尝试使用缓存 `_X_design` 和 `_y`，没有缓存则报错。设计缓存可能含截距、公式列或乘以权重平方根的行，而响应缓存未必采用同样的权重转换。定义加权统计量时请显式传入数组与权重，不能把缓存当作保证有效的原始训练数据对。 |
 | `n_resamples=200` | 正整数，重采样次数。增加次数减少蒙特卡洛波动，不消除模型偏差。 |
 | `strategy="iid"` | `iid`：有放回抽行；`stratified`：各层内重采样；`cluster`：按原始群组数有放回地抽取完整群组；`block`：抽取连续块。所有数组使用相同的行索引。 |
-| `strata=None`、`clusters=None` | 每行一个非缺失标签；分别为分层或整群策略所必需。缺失群组标签会抛出 `ValueError`。分层标签仍须在调用前检查；NaN 分层标签可能造成不完整重采样，而不是明确报错。 |
+| `strata=None`、`clusters=None` | 每行一个非缺失标签；分别为分层或整群策略所必需。缺失分层或群组标签（包括 `NaN`、`None` 或掩码值）在重采样前都会抛出 `ValueError`。 |
 | `block_size=None` | 分块策略必需的正整数；大于 n 时按 n 处理。应保留有意义的观测顺序。 |
 | `confidence_level=0.95` | `(0, 1)` 内的百分位区间置信水平。 |
 | `random_state=None` | 整数种子，或不固定种子。可复现性针对同一后端和过程，不保证不同数组库产生相同样本。 |
@@ -74,7 +74,7 @@ model.bootstrap_statistic(
 
 **整群抽样方式。** 若原始数据包含 G 个不同群组，每次 `cluster` 重采样都会独立、有放回地抽取 G 个群组，并拼接所选群组的全部行，保留组内行顺序和不同数组间的对应关系，不截断或填充群组。不等大小群组产生不同的重采样行数，回调逐次接收样本，不作批量试调用；等大小群组仍采用稠密批量抽样。元数据包含 `resampling_unit="cluster"`、整数 `n_clusters=G` 与 `clusters_per_resample=G`，以及表示原始群组大小是否不同的布尔值 `variable_sample_size`。`n_samples` 仍表示原始行数，`samples` 则每次只保存一个标量统计量。
 
-可运行的数值标签验证方法与缺失标签限制见[标签验证](../guides/inference-api.md#validate-resampling-labels-before-calling)。不要把身份不明且未必相关的观测归入一个人为群组。
+可运行的数值标签验证方法与标签校验规则见[标签验证](../guides/inference-api.md#validate-resampling-labels-before-calling)。不要把身份不明且未必相关的观测归入一个人为群组。
 
 **移动块的具体抽样方式。** `strategy="block"` 令
 `b=min(block_size, n)`，从 `0, ..., n-b` 中独立、有放回地抽取
@@ -122,9 +122,9 @@ print(boot.observed, len(boot.samples))
 
 **独立函数额外参数。** 独立的 `bootstrap_statistic` 与 `permutation_test` 函数还接受 `force_vectorized=False` 和 `statistic_hint=None`，估计器包装方法不接受这两项。
 
-**向量化与回退。** IID、分层重采样、分块 bootstrap、等大小整群 bootstrap 和组内置换均有批量计算方式；这些方式下，`force_vectorized=True` 会拒绝不兼容的首次批量试调用，但后续批次不兼容时仍可能退回逐次调用，不能保证所有重采样都采用向量化执行。向量化回调应能处理任意批次大小，包括最后只有一行的批次，并为每行返回一个结果。不等大小整群 bootstrap 默认逐次调用回调，设置 `force_vectorized=True` 会抛出 `ValueError`；唯一例外是为恰好一个一维数组设置 `statistic_hint="mean"`。内置均值计算支持变长样本，不调用批量回调。
+**向量化与回退。** IID、分层重采样、分块 bootstrap、等大小整群 bootstrap 和组内置换均有批量计算方式；这些方式下，`force_vectorized=True` 在每一个批次（包括最后只有一行的批次）上都会强制生效，任意不兼容批次都会抛出 `ValueError`，不会回退到逐次调用。向量化回调应能处理任意批次大小，包括最后只有一行的批次，并为每行返回一个结果。不等大小整群 bootstrap 默认逐次调用回调，设置 `force_vectorized=True` 会抛出 `ValueError`；唯一例外是为单个输入数组设置 `statistic_hint="mean"`。内置均值计算支持变长样本，不调用批量回调。
 
-**统计量提示与输入形状。** `statistic_hint="mean"` 只适用于恰好一个一维数组的 bootstrap 均值。矩阵（包括 `(n, 1)`）或多个数组使用该提示会抛出 `ValueError`；这类输入请省略提示，并提供返回标量的统计量。置换相关系数可用 `"pearson_corr"`，此时 X 须为 `(n,)` 或 `(n, 1)`。提示会选择内置的重采样计算，不会检查原始统计量回调是否与之等价。
+**统计量提示与输入形状。** `statistic_hint="mean"` 适用于单个输入数组（形状 `(n,)`、`(n, 1)` 或 `(n, p)`）在全部非批次轴上的总体 bootstrap 均值（保持按整行重采样）。多个数组使用该提示会抛出 `ValueError`；自定义统计量或多数组输入请省略提示，并提供返回标量的统计量。置换相关系数可用 `"pearson_corr"`，此时 X 须为 `(n,)` 或 `(n, 1)`。提示会选择内置的重采样计算，不会检查原始统计量回调是否与之等价。
 
 **后端与输入。** 独立函数的 `backend="auto"` 根据数组推断，且数据必须显式提供。
 

@@ -7,7 +7,12 @@ from typing import Any, Union
 
 import numpy as np
 
-from statgpu.backends._utils import _cupy_asarray_on_device, _require_real_array
+from statgpu.backends._utils import (
+    _cupy_asarray_on_device,
+    _cupy_dev,
+    _is_pandas_object,
+    _require_real_array,
+)
 
 from statgpu.backends import (
     _get_torch_device_str,
@@ -60,13 +65,22 @@ def _torch_device_from_data(data) -> str:
 
 
 def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
-    d = str(device).strip().lower()
+    raw = device.value if hasattr(device, "value") else device
+    d = str(raw).strip().lower()
     if d in ("numpy", "cpu"):
         return "numpy"
     if d == "torch":
-        return "torch"
+        try:
+            import torch
+            if torch.cuda.is_available():
+                return "torch"
+        except Exception:
+            pass
+        raise RuntimeError(
+            "device='torch' requires torch.cuda.is_available() to be True; "
+            "no CPU fallback is performed. Use device='auto' for automatic selection."
+        )
     if d in ("cuda", "gpu"):
-        # Check if Torch is available and has CUDA
         if prefer_torch:
             try:
                 import torch
@@ -74,37 +88,36 @@ def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
                     return "torch"
             except Exception:
                 pass
-        # Otherwise try CuPy
+            raise RuntimeError(
+                f"device='{raw}' requires a working torch CUDA backend; "
+                "no CPU fallback is performed. Use device='auto' for automatic selection."
+            )
         try:
             import cupy as cp
-            _ = int(cp.cuda.runtime.getDeviceCount())
-            return "cupy"
-        except Exception:
-            # Fallback to Torch if CuPy unavailable
-            if not prefer_torch:
-                try:
-                    import torch
-                    if torch.cuda.is_available():
-                        return "torch"
-                except Exception:
-                    pass
-            raise RuntimeError(
-                f"No GPU backend (CuPy or Torch CUDA) is available for "
-                f"device='{device}'. Use device='auto' to fall back to CPU."
-            )
-    # Default: prefer CuPy, then Torch, then NumPy
-    try:
-        import cupy as cp
-        _ = int(cp.cuda.runtime.getDeviceCount())
-        return "cupy"
-    except Exception:
-        try:
-            import torch
-            if torch.cuda.is_available():
-                return "torch"
+            if int(cp.cuda.runtime.getDeviceCount()) > 0:
+                return "cupy"
         except Exception:
             pass
-        return "numpy"
+        raise RuntimeError(
+            f"device='{raw}' requires a working cupy CUDA backend; "
+            "no CPU or Torch fallback is performed. Use device='auto' for automatic selection."
+        )
+    if d != "auto":
+        raise ValueError(f"Unsupported device: {device!r}")
+    # Default ('auto'): prefer CuPy, then Torch CUDA, then NumPy
+    try:
+        import cupy as cp
+        if int(cp.cuda.runtime.getDeviceCount()) > 0:
+            return "cupy"
+    except Exception:
+        pass
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return "torch"
+    except Exception:
+        pass
+    return "numpy"
 
 
 def _normalize_kernel_name(kernel: str) -> str:
@@ -182,19 +195,71 @@ def _kernel_values_from_quad(quad, kernel_name: str, xp):
 def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
     """Convert public inputs without exporting backend-native numeric arrays."""
     _require_real_array(values, name)
-    if getattr(xp, "__name__", "") == "torch" and isinstance(values, np.ndarray):
-        # Torch does not support wrapping a reversed NumPy view. Copy only
-        # caller-provided host storage, never native accelerator arrays.
-        if any(stride < 0 for stride in values.strides):
+    xp_name = getattr(xp, "__name__", "")
+    if xp_name == "numpy":
+        if _cupy_dev(values) is not None:
+            values = values.get()
+        elif _torch_dev(values) is not None:
+            values = values.detach().resolve_conj().resolve_neg().cpu().double().numpy()
+        elif _is_pandas_object(values) and hasattr(values, "to_numpy"):
+            values = values.to_numpy(dtype=np.float64)
+        return np.asarray(values, dtype=np.float64)
+    if xp_name == "torch":
+        if _cupy_dev(values) is not None:
+            from statgpu.backends._utils import _cupy_to_torch_dlpack
+            target = _torch_dev(ref_arr)
+            with values.device:
+                import cupy as cp
+                contig = cp.ascontiguousarray(values, dtype=cp.float64)
+                tensor = _cupy_to_torch_dlpack(
+                    contig, device=str(target) if target is not None else None
+                )
+            if tensor is not None:
+                return tensor.to(dtype=xp.float64)
+            if target is not None and target.type == "cpu":
+                values = values.get()
+            else:
+                raise RuntimeError(
+                    "Failed to convert CuPy array to Torch CUDA via DLPack without host copy"
+                )
+        elif _torch_dev(values) is not None:
+            values = values.detach().resolve_conj().resolve_neg()
+        elif _is_pandas_object(values) and hasattr(values, "to_numpy"):
+            values = values.to_numpy(dtype=np.float64)
+        if isinstance(values, np.ndarray) and any(stride < 0 for stride in values.strides):
+            # Torch does not support wrapping a reversed NumPy view. Copy only
+            # caller-provided host storage, never native accelerator arrays.
             values = values.copy()
-    if getattr(xp, "__name__", "") == "cupy":
+    if xp_name == "cupy":
         source_device = _torch_dev(values)
-        if source_device is not None and source_device.type == "cpu":
-            # CuPy cannot consume Torch CPU storage/dtypes directly. Export
-            # only host tensors, resolving logical views and NumPy-unsupported
-            # dtypes (e.g. bfloat16) without moving accelerator data to CPU.
-            values = values.detach().resolve_conj().resolve_neg().double().numpy()
+        if source_device is not None:
+            if source_device.type == "cpu":
+                # CuPy cannot consume Torch CPU storage/dtypes directly. Export
+                # only host tensors, resolving logical views and NumPy-unsupported
+                # dtypes (e.g. bfloat16) without moving accelerator data to CPU.
+                values = values.detach().resolve_conj().resolve_neg().double().numpy()
+            elif source_device.type == "cuda":
+                from statgpu.backends._utils import _torch_to_cupy_dlpack
+                values = values.detach().resolve_conj().resolve_neg().double()
+                arr = _torch_to_cupy_dlpack(values)
+                if arr is not None:
+                    values = arr
+                else:
+                    # GPU-only conversion via __cuda_array_interface__ on the
+                    # tensor's own CUDA device; never roundtrip through host CPU.
+                    dev_id = 0 if source_device.index is None else int(source_device.index)
+                    values = _cupy_asarray_on_device(values, dev_id, dtype=xp.float64)
+            # Other non-CPU Torch devices (e.g. meta) pass directly to xp.asarray
+            # without calling .cpu(), .numpy(), or __array__.
+        elif (
+            _cupy_dev(values) is None
+            and _is_pandas_object(values)
+            and hasattr(values, "to_numpy")
+        ):
+            values = values.to_numpy(dtype=np.float64)
         target = getattr(getattr(ref_arr, "device", None), "id", None)
+        if target is None and _cupy_dev(values) is not None:
+            target = int(values.device.id)
         if target is not None:
             return _cupy_asarray_on_device(values, target, dtype=xp.float64)
         # A Torch input can also be the training reference. Do not pass that

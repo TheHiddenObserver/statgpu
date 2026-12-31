@@ -1,7 +1,7 @@
 # Device and GPU Memory
 
 > Language: English\
-> Last updated: 2026-12-26\
+> Last updated: 2026-12-30\
 > This page: device selection and GPU memory controls\
 > Switch: [Chinese](../../cn/guides/device-and-memory.md)
 
@@ -16,7 +16,7 @@ For estimators using the shared device handling, such as `Ridge`, the choices ar
 - `device="torch"`: compute with Torch on a CUDA GPU.
 - `device="auto"`: let the estimator choose a backend, taking the global setting into account.
 
-An explicit `"cuda"` or `"torch"` request on these estimators raises an error if the corresponding CUDA backend is unavailable. Use `device="cpu"` for CPU execution, or `device="auto"` when automatic selection is acceptable. Some kernel and spline estimators handle these settings differently; read the [exceptions and placement checks](#current-smoothing-and-spline-exceptions) before relying on GPU execution.
+An explicit `"cuda"` or `"torch"` request on these estimators raises an error if the corresponding CUDA backend is unavailable. Use `device="cpu"` for CPU execution, or `device="auto"` when automatic selection is acceptable. For smoothing, spline, and kernel-feature placement boundaries and array checks, read [kernel and spline placement rules](#current-smoothing-and-spline-exceptions) before relying on GPU execution.
 
 This example runs on CPU without CuPy or Torch:
 
@@ -58,19 +58,19 @@ own conversion rules. See the [multiple-testing API](multiple-testing-combine-pv
 
 After `set_device("torch")`, for example, `device="auto"` can still raise when Torch CUDA is unavailable. Use `set_device("auto")` to restore automatic global selection, or set `device="cpu"` on the model for an explicit CPU fit. Setting an unavailable global GPU device emits a warning and retains the requested setting.
 
-With an automatic global setting, `statgpu.get_device()` reports CuPy CUDA when available, then Torch CUDA, then CPU. This reports the resolved global choice, not the device used by every model. Models with their own automatic selection, including penalized GLMs, can choose CPU for some workloads when their `device` is `"auto"`, even with a global GPU setting. Use an explicit per-model device when hardware placement matters, subject to the exceptions below.
+With an automatic global setting, `statgpu.get_device()` reports CuPy CUDA when available, then Torch CUDA, then CPU. This reports the resolved global choice, not the device used by every model. Models with their own automatic selection, including penalized GLMs, can choose CPU for some workloads when their `device` is `"auto"`, even with a global GPU setting. Use an explicit per-model device when hardware placement matters, and review the placement rules and reporting boundaries below.
 
 Prefer a per-model setting when only one fit needs a different device. If you change the global setting temporarily, restore the previously configured policy afterward, including on an error. Keep track of that policy yourself: `get_device()` resolves `"auto"` to a concrete device, so saving its result does not preserve an earlier `"auto"` policy.
 
 <a id="current-smoothing-and-spline-exceptions"></a>
 
-## Kernel and spline exceptions: check array placement
+## Kernel and spline placement rules: check array placement
 
-Distinguish strict KDE device requests from the remaining estimator exceptions:
+Verify both device enforcement and host reporting boundaries across kernel and spline estimators:
 
 - `KernelDensityEstimator` (including `KDE`) follows the explicit accelerator rules above; Torch CPU remains available with `backend="torch", device="cpu"`. Native bootstrap returns NumPy result arrays after device computation. See [native KDE bootstrap](native-kde-bootstrap.md).
-- Kernel regression retains the exceptions below: `KernelRegression` (including `KernelRegressionRegressor`) can fit NumPy or Torch CPU input on Torch CPU with `device="torch"` and `backend="auto"` or `"torch"`. Explicit `backend="torch"` can also run on CPU with `device="cuda"`; explicit `backend="numpy"` overrides either GPU request. With `device="cuda", backend="auto"`, these estimators can select Torch when CuPy is unavailable but Torch CUDA is available, and CPU input can still remain on CPU.
-- `SplineTransformer` preserves a supplied Torch tensor's device. Torch CPU input can therefore leave both fitted knots and transformed features on CPU even with `device="torch"` or `"cuda"`. NumPy input with the same settings can instead raise when the requested accelerator is unavailable.
+- `KernelRegression` (including `KernelRegressionRegressor`) follows the same explicit accelerator rules as `KernelDensityEstimator`: `device="cuda"` requires CuPy CUDA with `backend="auto"` or `"cupy"`, `device="torch"` requires Torch CUDA with `backend="auto"` or `"torch"`, and conflicting combinations (such as `backend="numpy"` with `device="cuda"` or `"torch"`) raise `ValueError`. Unavailable accelerators raise rather than running on CPU. Torch CPU remains available with `backend="torch", device="cpu"`, or with `backend="torch", device="auto"` on CPU input unless an explicit global device setting requests an accelerator.
+- `SplineTransformer` enforces explicit `device="torch"` (Torch CUDA), `device="cuda"` (CuPy CUDA), and `device="cpu"` (NumPy CPU) even for Torch CPU input, raising when a requested accelerator is unavailable. With `device="auto"` and an automatic global device policy, native Torch and CuPy inputs preserve their backend and device placement, and `transform()` stays on the fitted backend and device.
 - `KernelPCA` and `Nystroem` reject unavailable explicit accelerators and place fit/transform inputs on the selected backend. Their numerical decompositions do not silently retry on CPU; public fitted NumPy arrays remain reporting/storage boundaries.
 
 Check the arrays that these methods actually use and return:
@@ -91,7 +91,7 @@ Formula/DataFrame parsing and preparation of column information can run on CPU b
 
 Output types are method-specific. For example, `Ridge.predict(X)` returns a NumPy array by default, including after a GPU fit. `Ridge.predict(X, return_cpu=False)` returns predictions in the fitted model's numerical backend: NumPy for a CPU fit, CuPy or Torch for a GPU fit. Use this option when continuing with operations on the same GPU backend. `Ridge.coef_` remains a NumPy array and does not indicate where fitting ran.
 
-A documented conversion to NumPy at the output is different from the CPU execution described in the kernel/spline exceptions. Check the method's return-value documentation before using an output's type to infer computation placement.
+A documented conversion to NumPy at the output (such as `Ridge.predict`, `KernelPCA`/`Nystroem` fitted arrays, or KDE bootstrap intervals) is a reporting boundary rather than evidence of CPU computation. Check the method's return-value documentation before using an output's type to infer computation placement.
 
 ## GPU memory cleanup
 

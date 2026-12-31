@@ -67,7 +67,7 @@ permissions:
 
 jobs:
   torch-2-0-cpu:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

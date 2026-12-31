@@ -1,7 +1,7 @@
 # 样条基函数
 
 > 语言: 中文
-> 最后更新: 2026-10-09
+> 最后更新: 2026-12-30
 > 页面定位: 模型文档
 > 切换: [English](../../../en/models/nonparametric/splines.md)
 
@@ -172,7 +172,7 @@ $\phi(r)=r^2\log r$。径向部分的一般形式为：偶数维使用 $r^{2m-d}
 
 ### 基函数计算与响应拟合的区别
 
-上述接口只构造基矩阵，不估计响应模型的系数。`SplineTransformer` 使用后端原生递推计算 B 样条基，无需求解回归系统；实际设备放置受下文所述限制。要预测响应，还需像开头示例一样，将基矩阵交给回归模型。
+上述接口只构造基矩阵，不估计响应模型的系数。`SplineTransformer` 使用后端原生递推计算 B 样条基，无需求解回归系统，并按下文规则执行显式设备放置。要预测响应，还需像开头示例一样，将基矩阵交给回归模型。
 
 ## 协方差 / 推断（Covariance / Inference）
 
@@ -182,12 +182,13 @@ $\phi(r)=r^2\log r$。径向部分的一般形式为：偶数维使用 $r^{2m-d}
 
 SplineTransformer 的节点学习和四种外推均使用 NumPy/CuPy/Torch 递推。
 
-当前设备选择存在例外：传入的 Torch 张量优先于 `device`。Torch CPU 输入即使
-搭配显式 `device="torch"` 或 `device="cuda"`，拟合节点与变换特征仍可能留在 CPU 上；
-改用 NumPy 输入时，相同的不可用加速器请求则可能报错。应检查 `knots_` 中的各数组
-与返回的基矩阵，不能只看 `model.device`：Torch 查看 `.device`、`.is_cuda`，
-CuPy 查看 `.device`，NumPy 数组位于 CPU。如果必须在 CUDA 上执行，请在使用结果前
-拒绝 CPU 输出。需要明确的 CPU 路径时，请传入 NumPy 数组并设置 `device="cpu"`。
+`SplineTransformer` 即使面对 Torch CPU 输入，也会严格执行显式 `device="torch"`
+（Torch CUDA）、`device="cuda"`（CuPy CUDA）与 `device="cpu"`（NumPy CPU），
+请求的加速器不可用时直接报错，而不会静默退回 CPU。在估计器与全局策略均为
+`device="auto"` 时，原生 Torch 与 CuPy 输入保留各自后端与设备，且 `transform()`
+始终停留在已拟合后端与设备上。核对设备位置时可检查 `knots_` 中的各数组与返回的基矩阵：
+Torch 查看 `.device`、`.is_cuda`，CuPy 查看 `.device`，NumPy 数组位于 CPU。
+需要明确的 CPU 路径时，请传入 NumPy 数组并设置 `device="cpu"`。
 更多设备检查见[设备指南](../../guides/device-and-memory.md)。
 选择后端本身不能证明分析所需的精度或速度；请针对实际数据验证基函数和边界行为。
 
@@ -206,9 +207,9 @@ CuPy 查看 `.device`，NumPy 数组位于 CPU。如果必须在 CUDA 上执行�
 
 `SplineTransformer` 接受非空、有限实数的 `(n,p)` 设计矩阵，基函数计算使用
 float64。拟合时，一维向量表示单特征；变换时，一维向量可表示单特征的多个点，
-或多特征的一个点。但后一种形式当前会在 Torch 上抛出 `TypeError`，因此请始终
-显式传入 `(q,p)` 矩阵，单个点也保留 `(1,p)` 形状。输出为 `(q,n_features_out_)`，
-须保持特征顺序并沿用拟合节点。单特征的自定义节点也可以是长度为 `n_knots` 的向量。
+或多特征的一个点（等价于 `(1,p)`），在 NumPy、CuPy 与 Torch 上均受支持。
+输出为 `(q,n_features_out_)`，须保持特征顺序并沿用拟合节点。单特征的自定义节点
+也可以是长度为 `n_knots` 的向量。
 
 <a id="strict--approx-区别"></a>
 
@@ -266,7 +267,7 @@ SplineTransformer.set_params(**params)
 
 **thin_plate_spline_basis**：`thin_plate_spline_basis(x, knots, penalty_order=2, xp=None)`；输入为 `(n,)` 或 `(n,d)`，节点为 `(k,)` 或 `(k,d)`，特征数必须一致。惩罚阶数须为正整数且满足 `2 * penalty_order > d`。
 
-**SplineTransformer**：`n_knots=5`、`degree=3`、`knots='uniform'`、`include_bias=True`、`extrapolation='constant'`、`device='auto'`、`n_jobs=None`。`n_knots` 是包含边界的节点数，须为不小于 3 的整数；分位数节点须各不相同。`degree` 为非负整数，`knots` 也可传入 `(n_knots,n_features)` 数组。`n_jobs` 不用于并行构造。`device` 表示请求的设备，但 Torch 张量输入可能覆盖该请求，见上文设备例外。每个特征输出 `n_knots + degree - 1` 列；`include_bias=False` 时少一列。
+**SplineTransformer**：`n_knots=5`、`degree=3`、`knots='uniform'`、`include_bias=True`、`extrapolation='constant'`、`device='auto'`、`n_jobs=None`。`n_knots` 是包含边界的节点数，须为不小于 3 的整数；分位数节点须各不相同。`degree` 为非负整数，`knots` 也可传入 `(n_knots,n_features)` 数组。`n_jobs` 不用于并行构造。`device` 表示请求的设备：显式 `'cpu'`/`'cuda'`/`'torch'` 按对应后端严格执行并在不可用时报错，`'auto'` 在全局也为自动策略时保留原生 Torch/CuPy 输入设备。每个特征输出 `n_knots + degree - 1` 列；`include_bias=False` 时少一列。
 
 ## 进阶：直接构造基矩阵
 
@@ -381,7 +382,7 @@ print(B_t.shape)
 
 **thin_plate_spline_basis**：返回 `(n, n_knots + d + 1)`，依次为径向基、截距和线性列。
 
-**SplineTransformer**：`fit()` 后提供 `knots_`、`boundary_lo_`、`boundary_hi_`、`n_features_in_` 和 `n_features_out_`；`transform()` 返回实际解析出的后端数组；受上文设备例外影响，须检查实际位置。
+**SplineTransformer**：`fit()` 后提供 `knots_`、`boundary_lo_`、`boundary_hi_`、`n_features_in_` 和 `n_features_out_`；`transform()` 始终停留在已拟合的后端与设备上并返回对应数组。
 
 `fit(X, y=None, sample_weight=None)` 返回 `self`；`fit_transform(X, y=None, sample_weight=None)` 拟合并返回基矩阵。两者都不使用 `y` 或 `sample_weight`，权重不会改变分位数节点。`transform(X)` 与别名 `predict(X)` 返回 `(n_query,n_features_out_)` 基特征，不预测响应。`get_feature_names_out(input_features=None)` 返回字符串列表；可选输入名称数须等于 `n_features_in_`。`get_params(deep=True)` 和 `set_params(**params)` 用于参数管理；修改参数后须重拟合。
 

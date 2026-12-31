@@ -320,11 +320,12 @@ def _get_torch_betainc_lut(a, b, device, n_points=40000):
 class TorchSpecialFunctions:
     """Torch special functions with lookup-table and numerical fallbacks.
 
-    Native function availability is checked at runtime. The incomplete-beta
-    quadrature fallback can be severely inaccurate for shapes below one,
-    including at ordinary probabilities. Both inverse-beta fallback modes
-    use that quadrature, so ``use_lut=True`` does not avoid the problem.
-    Grouped forward-beta evaluation can use LUTs even with ``use_lut=False``.
+    Native function availability is checked at runtime. Scalar incomplete-beta
+    fallbacks evaluate the regularized continued fraction in float64 without
+    singular endpoint quadrature, and inverse-beta fallbacks refine with
+    bracketed Newton-bisection across all positive shapes (including shapes
+    below one). Grouped forward-beta evaluation can use LUTs even with
+    ``use_lut=False``.
     """
 
     def __init__(self, device: str | None = None, *, use_lut: bool = True):
@@ -364,7 +365,7 @@ class TorchSpecialFunctions:
                 except Exception:
                     pass  # fall through to integral fallback
             return self._betainc_integral(af, bf, self._as_tensor(x))
-        # Non-scalar a or b — grouped LUT lookup (avoids element-wise Chebyshev integral)
+        # Non-scalar a or b — grouped LUT lookup (avoids element-wise scalar CF calls)
         try:
             return self._betainc_batch(a, b, x)
         except Exception:
@@ -384,44 +385,94 @@ class TorchSpecialFunctions:
                 return self._betainc_integral(1, 1, self._as_tensor(x))
 
     def _betainc_integral(self, a, b, x):
-        """Regularized incomplete beta via trapezoidal rule on Chebyshev-mapped grid.
+        """Regularized incomplete beta via symmetry and modified Lentz continued fraction.
 
-        Uses Chebyshev-node mapping to cluster grid points near s=0 and s=1.
-        The current endpoint treatment is unreliable for singular integrands,
-        notably when ``a < 1``; finite clipped output is not an accuracy check.
+        Evaluates ``I_x(a, b)`` natively in float64 on the tensor's device for
+        all positive ``a, b`` (including singular-integrand regimes ``a < 1``
+        or ``b < 1``) without endpoint quadrature.
         """
-        import math as _math
         t = self._torch
-        device = x.device
-        x = t.clamp(x, 0.0, 1.0)
+        xt = self._as_tensor(x) if not isinstance(x, t.Tensor) else x.to(dtype=t.float64)
         af, bf = float(a), float(b)
-        if af < 1.0 or bf < 1.0:
-            n_grid = 64000
-        elif af < 5.0 or bf < 5.0:
-            n_grid = 16000
-        else:
-            n_grid = 8000
-        theta = t.linspace(0, _math.pi, n_grid, device=device, dtype=t.float64)
-        s = 0.5 * (1.0 + t.cos(theta))  # descending [≈1, 0]
-        s = s.flip(0)  # ascending [0, ≈1]
-        eps = 1e-14
-        log_val = (a - 1) * t.log(s + 1e-300) + (b - 1) * t.log1p(-s + 1e-300)
-        log_val = t.where(t.isfinite(log_val), log_val, t.tensor(-700.0, dtype=t.float64, device=device))
-        f = t.exp(log_val)
-        beta_ab = _math.exp(_math.lgamma(af) + _math.lgamma(bf) - _math.lgamma(af + bf))
-        ds = s[1:] - s[:-1]
-        cum = t.zeros(n_grid, device=device, dtype=t.float64)
-        cum[1:] = t.cumsum((f[:-1] + f[1:]) * 0.5 * ds, dim=0)
-        x_flat = x.flatten()
-        idx = t.searchsorted(s, x_flat, right=True).clamp(1, n_grid - 1)
-        frac = (x_flat - s[idx - 1]) / (s[idx] - s[idx - 1] + 1e-300)
-        frac = frac.clamp(0.0, 1.0)
-        result = cum[idx - 1] + frac * (cum[idx] - cum[idx - 1])
-        result = result / beta_ab
+        if not (math.isfinite(af) and math.isfinite(bf) and af > 0.0 and bf > 0.0):
+            return t.full_like(xt, float("nan"))
+        if xt.numel() == 0:
+            return xt.clone()
+
+        device = xt.device
+        zero_t = t.tensor(0.0, dtype=t.float64, device=device)
+        half_t = t.tensor(0.5, dtype=t.float64, device=device)
+        one_t = t.tensor(1.0, dtype=t.float64, device=device)
+        nan_t = t.tensor(float("nan"), dtype=t.float64, device=device)
+        fpmin_t = t.tensor(1e-300, dtype=t.float64, device=device)
+
+        x_flat = xt.reshape(-1)
+        interior = (x_flat > 0.0) & (x_flat < 1.0)
+        x_safe = t.where(interior, x_flat, half_t)
+
+        threshold = (af + 1.0) / (af + bf + 2.0)
+        use_sym = x_safe >= threshold
+
+        af_t = t.full_like(x_safe, af)
+        bf_t = t.full_like(x_safe, bf)
+        a_eff = t.where(use_sym, bf_t, af_t)
+        b_eff = t.where(use_sym, af_t, bf_t)
+        x_eff = t.where(use_sym, one_t - x_safe, x_safe)
+        log_x_eff = t.where(use_sym, t.log1p(-x_safe), t.log(x_safe))
+        log_1m_x_eff = t.where(use_sym, t.log(x_safe), t.log1p(-x_safe))
+
+        log_beta = math.lgamma(af) + math.lgamma(bf) - math.lgamma(af + bf)
+        log_front = (
+            a_eff * log_x_eff
+            + b_eff * log_1m_x_eff
+            - log_beta
+            - t.log(a_eff)
+        )
+
+        # Modified Lentz algorithm for the regularized beta continued fraction
+        # (DLMF 8.17.22).
+        eps = 1e-15
+        qab = a_eff + b_eff
+        qap = a_eff + 1.0
+        qam = a_eff - 1.0
+
+        c = t.ones_like(x_eff)
+        d = 1.0 - qab * x_eff / qap
+        d = t.where(t.abs(d) < fpmin_t, fpmin_t, d)
+        d = 1.0 / d
+        h = d.clone()
+
+        for m in range(1, 301):
+            m_f = float(m)
+            m2 = 2.0 * m_f
+
+            aa = m_f * (b_eff - m_f) * x_eff / ((qam + m2) * (a_eff + m2))
+            d = 1.0 + aa * d
+            d = t.where(t.abs(d) < fpmin_t, fpmin_t, d)
+            c = 1.0 + aa / c
+            c = t.where(t.abs(c) < fpmin_t, fpmin_t, c)
+            d = 1.0 / d
+            h = h * d * c
+
+            aa = -(a_eff + m_f) * (qab + m_f) * x_eff / ((a_eff + m2) * (qap + m2))
+            d = 1.0 + aa * d
+            d = t.where(t.abs(d) < fpmin_t, fpmin_t, d)
+            c = 1.0 + aa / c
+            c = t.where(t.abs(c) < fpmin_t, fpmin_t, c)
+            d = 1.0 / d
+            delta = d * c
+            h = h * delta
+
+            if (m & 7) == 0 and bool(t.all(t.abs(delta - 1.0) < eps)):
+                break
+
+        raw = t.exp(t.clamp(log_front, max=700.0)) * h
+        result = t.where(use_sym, one_t - raw, raw)
         result = t.clamp(result, 0.0, 1.0)
-        result = t.where(x_flat <= eps, 0.0, result)
-        result = t.where(x_flat >= 1 - eps, 1.0, result)
-        return result.view_as(x)
+        result = t.where(x_flat <= 0.0, zero_t, result)
+        result = t.where(x_flat >= 1.0, one_t, result)
+        result = t.where(t.isnan(x_flat), nan_t, result)
+        return result.view_as(xt)
 
     def _betainc_batch(self, a, b, x):
         """Batch betainc for non-scalar a, b via fused 2D-LUT interpolation.
@@ -503,80 +554,177 @@ class TorchSpecialFunctions:
 
         return result.view(self._as_tensor(a).shape)
 
+    def _betaincinv_refine(self, af, bf, yt, x, lo, hi, *, max_iter: int = 64):
+        """Refine inverse incomplete beta with per-element bracketed Newton-bisection."""
+        t = self._torch
+        device = yt.device
+        zero_t = t.tensor(0.0, dtype=t.float64, device=device)
+        half_t = t.tensor(0.5, dtype=t.float64, device=device)
+        one_t = t.tensor(1.0, dtype=t.float64, device=device)
+        nan_t = t.tensor(float("nan"), dtype=t.float64, device=device)
+        fpmin_t = t.tensor(1e-300, dtype=t.float64, device=device)
+
+        interior = (yt > 0.0) & (yt < 1.0)
+        if not bool(t.any(interior)):
+            out = t.where(yt <= 0.0, zero_t, half_t)
+            out = t.where(yt >= 1.0, one_t, out)
+            return t.where(t.isnan(yt), nan_t, out)
+
+        y_work = t.where(interior, yt, half_t)
+        log_beta = math.lgamma(af) + math.lgamma(bf) - math.lgamma(af + bf)
+
+        # Ensure starting iterate lies strictly within the valid bracket (lo, hi).
+        mid_init = 0.5 * (lo + hi)
+        x = t.where((x > lo) & (x < hi), x, mid_init)
+        x = t.where(interior, x, half_t)
+
+        for _ in range(max_iter):
+            val = self._betainc_integral(af, bf, x)
+            diff = val - y_work
+
+            lo = t.where(interior & (diff < 0.0), x, lo)
+            hi = t.where(interior & (diff > 0.0), x, hi)
+
+            scale_y = t.maximum(t.minimum(y_work, one_t - y_work), fpmin_t)
+            converged = (
+                (~interior)
+                | (t.abs(diff) <= 1e-14 * scale_y)
+                | ((hi - lo) <= 1e-13 * t.maximum(t.minimum(x, one_t - x), fpmin_t))
+            )
+            if bool(t.all(converged)):
+                break
+
+            x_safe = t.clamp(x, 1e-300, 1.0 - 1e-16)
+            log_deriv = (
+                (af - 1.0) * t.log(x_safe)
+                + (bf - 1.0) * t.log1p(-x_safe)
+                - log_beta
+            )
+            deriv = t.exp(t.clamp(log_deriv, -700.0, 700.0))
+            x_newton = x - diff / deriv
+
+            # Fallback step inside strictly open (lo, hi):
+            # 1) Geometric bisection via sqrt(lo) * sqrt(hi) (avoids lo*hi underflow)
+            # 2) Power-law tail step when lo==0 (a<1 concave lower tail) or hi==1 (b<1 upper tail),
+            #    guarded against x_mid so every fallback step contracts by at least 50%.
+            # 3) Standard midpoint otherwise.
+            x_mid = 0.5 * (lo + hi)
+            x_bisect = x_mid
+            near_zero = (lo > 0.0) & (hi > 100.0 * lo)
+            x_geo_lo = t.sqrt(t.clamp(lo, min=0.0)) * t.sqrt(t.clamp(hi, min=0.0))
+            use_geo_lo = near_zero & (x_geo_lo > lo) & (x_geo_lo < hi)
+            x_bisect = t.where(use_geo_lo, x_geo_lo, x_bisect)
+
+            one_m_hi = t.clamp(one_t - hi, min=0.0)
+            one_m_lo = t.clamp(one_t - lo, min=0.0)
+            near_one = (~near_zero) & (one_m_hi > 0.0) & (one_m_lo > 100.0 * one_m_hi)
+            x_geo_hi = one_t - t.sqrt(one_m_lo) * t.sqrt(one_m_hi)
+            use_geo_hi = near_one & (x_geo_hi > lo) & (x_geo_hi < hi)
+            x_bisect = t.where(use_geo_hi, x_geo_hi, x_bisect)
+
+            log_x_tail = (
+                t.log(t.clamp(x, min=1e-300))
+                + (t.log(t.clamp(y_work, min=1e-300)) - t.log(t.maximum(val, fpmin_t))) / af
+            )
+            x_tail_lo = t.exp(t.clamp(log_x_tail, min=-700.0, max=0.0))
+            use_tail_lo = (
+                (lo == 0.0)
+                & (diff > 0.0)
+                & t.isfinite(x_tail_lo)
+                & (x_tail_lo > lo)
+                & (x_tail_lo < x_mid)
+            )
+            x_bisect = t.where(use_tail_lo, x_tail_lo, x_bisect)
+
+            log_1m_x_tail = (
+                t.log1p(-t.clamp(x, max=1.0 - 1e-16))
+                + (
+                    t.log1p(-t.clamp(y_work, max=1.0 - 1e-16))
+                    - t.log(t.maximum(one_t - val, fpmin_t))
+                )
+                / bf
+            )
+            x_tail_hi = one_t - t.exp(t.clamp(log_1m_x_tail, min=-700.0, max=0.0))
+            use_tail_hi = (
+                (hi == 1.0)
+                & (diff < 0.0)
+                & t.isfinite(x_tail_hi)
+                & (x_tail_hi > x_mid)
+                & (x_tail_hi < hi)
+            )
+            x_bisect = t.where(use_tail_hi, x_tail_hi, x_bisect)
+
+            use_newton = t.isfinite(x_newton) & (x_newton > lo) & (x_newton < hi)
+            x_next = t.where(use_newton, x_newton, x_bisect)
+            stalled = ~((x_next > lo) & (x_next < hi))
+            converged = converged | stalled
+            if bool(t.all(converged)):
+                break
+            x = t.where(converged, x, x_next)
+
+        out = t.where(yt <= 0.0, zero_t, x)
+        out = t.where(yt >= 1.0, one_t, out)
+        out = t.where(t.isnan(yt), nan_t, out)
+        return out
+
     def betaincinv(self, a, b, y):
         t = self._torch
         af, bf = float(a), float(b)
         yt = self._as_tensor(y)
+        if not (math.isfinite(af) and math.isfinite(bf) and af > 0.0 and bf > 0.0):
+            return t.full_like(yt, float("nan"))
+        if yt.numel() == 0:
+            return yt.clone()
         if hasattr(t.special, "betaincinv"):
             return t.special.betaincinv(
                 self._as_tensor(a), self._as_tensor(b), yt,
             )
-        # For scalar a, b: LUT lookup + 1-step Newton refine
         if not self.use_lut:
             return self._betaincinv_newton(af, bf, yt)
         try:
             y_grid, x_grid = _get_torch_betaincinv_lut(af, bf, yt.device)
-            # Searchsorted to find bracket index
-            idx = t.searchsorted(y_grid, t.clamp(yt, 0.0, 1.0)).clamp(1, len(y_grid) - 1)
-            # Interpolate between two nearest LUT points
+            yt_flat = yt.reshape(-1)
+            interior = (yt_flat > 0.0) & (yt_flat < 1.0)
+            y_work = t.where(interior, yt_flat, t.tensor(0.5, dtype=t.float64, device=yt.device))
+            idx = t.searchsorted(y_grid, y_work).clamp(1, len(y_grid) - 1)
             y0, y1 = y_grid[idx - 1], y_grid[idx]
             x0, x1 = x_grid[idx - 1], x_grid[idx]
-            w = (yt - y0) / (y1 - y0 + 1e-300)
+            w = t.clamp((y_work - y0) / (y1 - y0 + 1e-300), 0.0, 1.0)
             x = x0 + w * (x1 - x0)
-            x = t.clamp(x, 1e-10, 1.0 - 1e-10)
-            # 1-step Newton refine
-            import math as _math
-            beta_ab = math.exp(math.lgamma(af) + math.lgamma(bf) - math.lgamma(af + bf))
-            val = self._betainc_integral(af, bf, x)
-            deriv = t.pow(t.clamp(x, 1e-300, 1 - 1e-300), af - 1) * \
-                    t.pow(t.clamp(1 - x, 1e-300, 1 - 1e-300), bf - 1) / beta_ab
-            deriv = t.clamp(deriv, 1e-300, 1e300)
-            step = (val - yt) / deriv
-            x = x - step
-            x = t.clamp(x, 1e-10, 1.0 - 1e-10)
-            return x
+            lo = t.where(y_work < y_grid[0], t.zeros_like(x0), x0)
+            hi = t.where(y_work > y_grid[-1], t.ones_like(x1), x1)
+            refined = self._betaincinv_refine(af, bf, yt_flat, x, lo, hi, max_iter=64)
+            return refined.view_as(yt)
         except Exception:
             return self._betaincinv_newton(af, bf, yt)
 
     def _betaincinv_newton(self, a, b, y):
-        """Inverse regularized incomplete beta via damped Newton-Raphson."""
+        """Inverse regularized incomplete beta via bracketed Newton-bisection."""
         t = self._torch
-        device = y.device
-        y = t.clamp(y, 1e-15, 1 - 1e-15)
-        import math as _math
-        # Logit-normal approximation for initial guess
+        af, bf = float(a), float(b)
+        yt = self._as_tensor(y)
+        if not (math.isfinite(af) and math.isfinite(bf) and af > 0.0 and bf > 0.0):
+            return t.full_like(yt, float("nan"))
+        if yt.numel() == 0:
+            return yt.clone()
+
+        yt_flat = yt.reshape(-1)
+        interior = (yt_flat > 0.0) & (yt_flat < 1.0)
+        y_work = t.where(interior, yt_flat, t.tensor(0.5, dtype=t.float64, device=yt.device))
+
+        # Logit-normal approximation for initial guess (clamped away from 0/1)
         import scipy.special as _scsp
-        mu = _scsp.digamma(a) - _scsp.digamma(b)
-        sigma2 = 1.0 / a + 1.0 / b
-        sigma = math.sqrt(sigma2)
-        z = -_math.sqrt(2.0) * self.erfcinv(2.0 * y)
+        mu = float(_scsp.digamma(af) - _scsp.digamma(bf))
+        sigma = math.sqrt(1.0 / af + 1.0 / bf)
+        z = -math.sqrt(2.0) * self.erfcinv(2.0 * y_work)
         z = self._as_tensor(z) if not isinstance(z, t.Tensor) else z
-        logit_q = mu + sigma * z
-        x = 1.0 / (1.0 + t.exp(-logit_q))
-        x = t.clamp(x, 1e-10, 1.0 - 1e-10)
-        # Damped Newton refinement
-        beta_ab = math.exp(math.lgamma(a) + math.lgamma(b) - math.lgamma(a + b))
-        for _ in range(50):
-            val = self._betainc_integral(a, b, x)
-            diff = val - y
-            if t.max(t.abs(diff)) < 1e-13:
-                break
-            deriv = t.pow(t.clamp(x, 1e-300, 1 - 1e-300), a - 1) * \
-                    t.pow(t.clamp(1 - x, 1e-300, 1 - 1e-300), b - 1) / beta_ab
-            deriv = t.clamp(deriv, 1e-300, 1e300)
-            step = diff / deriv
+        logit_q = t.clamp(mu + sigma * z, -30.0, 30.0)
+        x = t.sigmoid(logit_q)
 
-            # Damped: backtracking to keep x in valid range
-            for _ in range(20):
-                x_new = x - step
-                if t.min(x_new) < 1e-15 or t.max(x_new) > 1.0 - 1e-15:
-                    step = step * 0.5
-                else:
-                    break
-
-            x = x - step
-            x = t.clamp(x, 1e-10, 1.0 - 1e-10)
-        return x
+        lo = t.zeros_like(x)
+        hi = t.ones_like(x)
+        refined = self._betaincinv_refine(af, bf, yt_flat, x, lo, hi, max_iter=64)
+        return refined.view_as(yt)
 
     def gammainc(self, a, x):
         return self._torch.special.gammainc(self._as_tensor(a), self._as_tensor(x))
@@ -714,6 +862,11 @@ class TorchSpecialFunctions:
         # torch.where requires boolean condition tensor
         if isinstance(cond, t.Tensor) and cond.dtype != t.bool:
             cond = cond.to(dtype=t.bool)
+        if not isinstance(x, t.Tensor) and not isinstance(y, t.Tensor):
+            if not (isinstance(x, (bool, np.bool_)) and isinstance(y, (bool, np.bool_))):
+                device = cond.device if isinstance(cond, t.Tensor) else self._device
+                x = t.tensor(x, dtype=t.float64, device=device)
+                y = t.tensor(y, dtype=t.float64, device=device)
         return t.where(cond, x, y)
 
     def as_float64(self, x):
@@ -1185,11 +1338,12 @@ class UniformDistributionBase:
         sf = self._sf
         scale_f = float(scale)
         x_f = sf.as_float64(x)
-        if scale_f <= 0.0:
+        if not (scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         z = (x_f - float(loc)) / scale_f
         in_support = (z >= 0.0) & (z <= 1.0)
-        return sf.where(in_support, 1.0 / scale_f, 0.0)
+        out = sf.where(in_support, 1.0 / scale_f, 0.0)
+        return sf.where(z != z, float("nan"), out)
 
     def rvs(self, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_uniform(self._sf, size=size, loc=loc, scale=scale, dtype=dtype)
@@ -1236,10 +1390,11 @@ class ExponDistributionBase:
         sf = self._sf
         x_f = sf.as_float64(x)
         scale_f = float(scale)
-        if scale_f <= 0.0:
+        if not (scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         z = (x_f - float(loc)) / scale_f
-        return sf.where(z >= 0.0, sf.exp(-z) / scale_f, 0.0)
+        out = sf.where(z >= 0.0, sf.exp(-z) / scale_f, 0.0)
+        return sf.where(z != z, float("nan"), out)
 
     def rvs(self, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_expon(self._sf, size=size, loc=loc, scale=scale, dtype=dtype)
@@ -1432,11 +1587,12 @@ class Chi2DistributionBase:
         sf = self._sf
         x_f = sf.as_float64(x)
         df_f = float(df)
-        if df_f <= 0.0:
+        if not (df_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         y = sf.maximum(x_f, 1e-300)
         logpdf = ((df_f / 2.0) - 1.0) * sf.log(y) - y / 2.0 - (df_f / 2.0) * sf.log(2.0) - sf.gammaln(df_f / 2.0)
-        return sf.where(x_f > 0.0, sf.exp(logpdf), 0.0)
+        out = sf.where(x_f > 0.0, sf.exp(logpdf), 0.0)
+        return sf.where(x_f != x_f, float("nan"), out)
 
     def rvs(self, df, *, size=None, dtype=None):
         return _rvs_chi2(self._sf, df=df, size=size, dtype=dtype)
@@ -1487,12 +1643,13 @@ class GammaDistributionBase:
         x_f = sf.as_float64(x)
         a_f = float(a)
         scale_f = float(scale)
-        if a_f <= 0.0 or scale_f <= 0.0:
+        if not (a_f > 0.0 and scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         y = (x_f - float(loc)) / scale_f
         y_safe = sf.maximum(y, 1e-300)
         logpdf = (a_f - 1.0) * sf.log(y_safe) - y_safe - sf.gammaln(a_f) - sf.log(scale_f)
-        return sf.where(y > 0.0, sf.exp(logpdf), 0.0)
+        out = sf.where(y > 0.0, sf.exp(logpdf), 0.0)
+        return sf.where(y != y, float("nan"), out)
 
     def rvs(self, a, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_gamma(self._sf, a=a, size=size, loc=loc, scale=scale, dtype=dtype)
@@ -1541,14 +1698,15 @@ class BetaDistributionBase:
         a_f = float(a)
         b_f = float(b)
         scale_f = float(scale)
-        if a_f <= 0.0 or b_f <= 0.0 or scale_f <= 0.0:
+        if not (a_f > 0.0 and b_f > 0.0 and scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         y = (x_f - float(loc)) / scale_f
-        y_safe = sf.clip(y, 1e-300, 1.0 - 1e-300)
+        y_safe = sf.clip(y, 1e-300, 1.0 - 1e-16)
         betaln = sf.gammaln(a_f) + sf.gammaln(b_f) - sf.gammaln(a_f + b_f)
         logpdf = (a_f - 1.0) * sf.log(y_safe) + (b_f - 1.0) * sf.log1p(-y_safe) - betaln - sf.log(scale_f)
         in_support = (y > 0.0) & (y < 1.0)
-        return sf.where(in_support, sf.exp(logpdf), 0.0)
+        out = sf.where(in_support, sf.exp(logpdf), 0.0)
+        return sf.where(y != y, float("nan"), out)
 
     def rvs(self, a, b, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_beta(self._sf, a=a, b=b, size=size, loc=loc, scale=scale, dtype=dtype)
@@ -1618,14 +1776,15 @@ class FDistributionBase:
         x_f = sf.as_float64(x)
         dfn_f = float(dfn)
         dfd_f = float(dfd)
-        if dfn_f <= 0.0 or dfd_f <= 0.0:
+        if not (dfn_f > 0.0 and dfd_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         a = dfn_f / 2.0
         b = dfd_f / 2.0
         x_safe = sf.maximum(x_f, 1e-300)
         betaln = sf.gammaln(a) + sf.gammaln(b) - sf.gammaln(a + b)
         logpdf = a * sf.log(dfn_f / dfd_f) + (a - 1.0) * sf.log(x_safe) - betaln - (a + b) * sf.log1p((dfn_f / dfd_f) * x_safe)
-        return sf.where(x_f > 0.0, sf.exp(logpdf), 0.0)
+        out = sf.where(x_f > 0.0, sf.exp(logpdf), 0.0)
+        return sf.where(x_f != x_f, float("nan"), out)
 
     def rvs(self, dfn, dfd, *, size=None, dtype=None):
         return _rvs_f(self._sf, dfn=dfn, dfd=dfd, size=size, dtype=dtype)
@@ -1678,12 +1837,13 @@ class WeibullMinDistributionBase:
         x_f = sf.as_float64(x)
         c_f = float(c)
         scale_f = float(scale)
-        if c_f <= 0.0 or scale_f <= 0.0:
+        if not (c_f > 0.0 and scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         y = (x_f - float(loc)) / scale_f
         y_pos = sf.maximum(y, 1e-300)
         logpdf = sf.log(c_f / scale_f) + (c_f - 1.0) * sf.log(y_pos) - sf.power(y_pos, c_f)
-        return sf.where(y > 0.0, sf.exp(logpdf), 0.0)
+        out = sf.where(y > 0.0, sf.exp(logpdf), 0.0)
+        return sf.where(y != y, float("nan"), out)
 
     def rvs(self, c, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_weibull(self._sf, c=c, size=size, loc=loc, scale=scale, dtype=dtype)
@@ -1737,13 +1897,14 @@ class LognormDistributionBase:
         x_f = sf.as_float64(x)
         s_f = float(s)
         scale_f = float(scale)
-        if s_f <= 0.0 or scale_f <= 0.0:
+        if not (s_f > 0.0 and scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         y = (x_f - float(loc)) / scale_f
         y_pos = sf.maximum(y, 1e-300)
         z = sf.log(y_pos) / s_f
         logpdf = -0.5 * sf.square(z) - sf.log(y_pos * s_f * sf.sqrt(2.0 * sf.pi)) - sf.log(scale_f)
-        return sf.where(y > 0.0, sf.exp(logpdf), 0.0)
+        out = sf.where(y > 0.0, sf.exp(logpdf), 0.0)
+        return sf.where(y != y, float("nan"), out)
 
     def rvs(self, s, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_lognorm(self._sf, s=s, size=size, loc=loc, scale=scale, dtype=dtype)
@@ -1791,14 +1952,15 @@ class PoissonDistributionBase:
         sf = self._sf
         k_f = sf.as_float64(k) - float(loc)
         mu_f = float(mu)
-        if mu_f < 0.0:
+        if not (mu_f >= 0.0):
             return sf.where(k_f * 0 + 1, float("nan"), float("nan"))
         k_floor = sf.floor(k_f)
         is_int = (k_floor == k_f)
         valid = (k_f >= 0.0) & is_int
         k_safe = sf.maximum(k_floor, 0.0)
         logpmf = k_safe * sf.log(sf.maximum(mu_f, 1e-300)) - mu_f - sf.gammaln(k_safe + 1.0)
-        return sf.where(valid, sf.exp(logpmf), 0.0)
+        out = sf.where(valid, sf.exp(logpmf), 0.0)
+        return sf.where(k_f != k_f, float("nan"), out)
 
     def cdf(self, k, mu, *, loc=0):
         sf = self._sf
@@ -1863,7 +2025,7 @@ class BinomDistributionBase:
         n_i = int(n)
         p_f = float(p)
         k_f = sf.as_float64(k) - float(loc)
-        if n_i < 0 or p_f < 0.0 or p_f > 1.0:
+        if n_i < 0 or not (0.0 <= p_f <= 1.0):
             return sf.where(k_f * 0 + 1, float("nan"), float("nan"))
         k_floor = sf.floor(k_f)
         is_int = (k_floor == k_f)
@@ -1871,7 +2033,8 @@ class BinomDistributionBase:
         k_safe = sf.clip(k_floor, 0.0, float(n_i))
         logcoef = sf.gammaln(n_i + 1.0) - sf.gammaln(k_safe + 1.0) - sf.gammaln(n_i - k_safe + 1.0)
         logpmf = logcoef + k_safe * sf.log(sf.maximum(p_f, 1e-300)) + (n_i - k_safe) * sf.log(sf.maximum(1.0 - p_f, 1e-300))
-        return sf.where(valid, sf.exp(logpmf), 0.0)
+        out = sf.where(valid, sf.exp(logpmf), 0.0)
+        return sf.where(k_f != k_f, float("nan"), out)
 
     def cdf(self, k, n, p, *, loc=0):
         sf = self._sf
@@ -2362,10 +2525,10 @@ def get_distribution(name: str, backend: str = "auto", device: str | None = None
         Enable eligible incomplete-beta/gamma lookup-table paths and
         refinement. With ``False``, NumPy uses SciPy inverses and CuPy uses
         cupyx special-function inverses. Torch uses available native functions
-        or numerical fallbacks; grouped forward-beta calls can still use LUTs
-        with ``False``. Lookup-table construction can use host SciPy. Torch's
-        inverse-beta fallback can give severely wrong ordinary quantiles for
-        shapes below one in either mode, including Student t with ``df=1``.
+        or continued-fraction and bracketed Newton-bisection fallbacks across
+        all positive shapes, including shapes below one and ordinary quantiles
+        for Student t with ``df=1``; grouped forward-beta calls can still use
+        LUTs with ``False``. Lookup-table construction can use host SciPy.
         This flag provides no universal speed or accuracy guarantee and does
         not remove cancellation in extreme survival/inverse-survival tails.
 
@@ -2376,9 +2539,9 @@ def get_distribution(name: str, backend: str = "auto", device: str | None = None
         ``isf``, ``pdf`` (continuous) or ``pmf`` (discrete), and ``rvs``.
         Pass backend controls to this factory, not to the object's methods.
         Native sampling runs on CPU before conversion and honors ``dtype``
-        on the selected backend (default float64). Use finite numeric
-        inputs: some density/mass methods currently turn NaN observations
-        into zero instead of preserving missingness.
+        on the selected backend (default float64). ``NaN`` observations are
+        preserved as ``NaN`` in native density and mass evaluation rather
+        than turning into zero.
     """
     if backend == "auto":
         if CuPySpecialFunctions is not None:  # always importable if cupy installed

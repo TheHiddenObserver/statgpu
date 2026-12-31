@@ -2,7 +2,7 @@
 # Kernel density estimation and local regression
 
 > Language: English  
-> Last updated: 2026-10-22
+> Last updated: 2026-12-30
 > This page: KDE and local kernel regression tutorial  
 > Switch: [Chinese](../../../cn/models/nonparametric/nonparametric.md)
 
@@ -286,16 +286,13 @@ density/regression; see the [API numerical limitation](../../reference/survival-
 
 ### Current Torch restrictions
 
-Torch KDE and kernel regression support fitting weights and single multivariate
-query vectors. KDE bootstrap is available on both Torch CPU and Torch CUDA,
-with native resampling and refitting; result arrays are returned as NumPy.
-The same native bootstrap path is available with CuPy. See the
+Torch KDE and kernel regression support fitting weights, single multivariate
+query vectors, and scalar or vector `bandwidth_per_feature` with
+`kernel_metric="diagonal"`. KDE bootstrap is available on both Torch CPU and
+Torch CUDA, with native resampling and refitting; result arrays are returned
+as NumPy. The same native bootstrap path is available with CuPy. See the
 [native bootstrap guide](../../guides/native-kde-bootstrap.md) for seeds,
 selector refitting and the optional `workspace_bytes` budget.
-
-Torch regression `bandwidth_per_feature` remains unsupported for scalar and
-vector widths. Use CPU arrays with `backend="numpy"` for that request; omitting
-weights or replacing absolute widths with a scalar factor changes the analysis.
 
 ## Bandwidth, kernels, and tuning boundaries
 
@@ -375,24 +372,25 @@ Useful fitted state includes `samples_`, normalized `weights_`, `bandwidth_facto
 
 ## Optional GPU execution and external comparisons
 
-KDE enforces explicit accelerator requests: `device="cuda"` requires CuPy CUDA
-and `backend="auto"` or `"cupy"`; `device="torch"` requires Torch CUDA and
-`backend="auto"` or `"torch"`. Unavailable accelerators and conflicting backend
-requests raise errors rather than running on CPU. `device="cpu"` permits NumPy
-or Torch, not CuPy. With `backend="torch", device="auto"`, native tensors keep
-their device and host inputs use Torch CPU unless an explicit global device
-setting requests an accelerator. With `backend="auto"`, estimator/global device
-policy selects the library, not input type. Interval helpers expose `backend`,
-not a separate `device` argument.
+Both KDE and `KernelRegression` enforce explicit accelerator requests:
+`device="cuda"` requires CuPy CUDA and `backend="auto"` or `"cupy"`;
+`device="torch"` requires Torch CUDA and `backend="auto"` or `"torch"`.
+Unavailable accelerators and conflicting backend requests (such as
+`backend="numpy"` with an explicit GPU device) raise errors rather than running
+on CPU, including for CPU input. `device="cpu"` permits NumPy or Torch, not
+CuPy. With `backend="torch", device="auto"`, native tensors keep their device
+and host inputs use Torch CPU unless an explicit global device setting requests
+an accelerator. With `backend="auto"`, estimator/global device policy selects
+the library, not input type. Interval helpers expose `backend`, not a separate
+`device` argument.
 
-Kernel regression still has explicit-device exceptions: CPU inputs may remain
-on Torch CPU despite `device="torch"` or `"cuda"`, and `backend="numpy"` can
-override those requests. Verify `samples_` and prediction placement before
-requiring GPU execution. Torch `.device`/`.is_cuda` and CuPy `.device` identify
-placement; `backend_` alone does not. See [device guidance](../../guides/device-and-memory.md).
-
-
-Matching device/backend strings are therefore insufficient. Inspect both `samples_` and the density/prediction arrays: Torch `.device` and `.is_cuda` reveal tensor placement, CuPy `.device` identifies its GPU, and NumPy arrays are on CPU. Do not rely on `model.device` or `backend_` as evidence of CUDA execution. For an explicit CPU workflow, use NumPy inputs with `device="cpu", backend="numpy"`. If CUDA execution is required, reject CPU outputs before using them. See [device and memory](../../guides/device-and-memory.md) for further placement checks.
+Inspect both `samples_` and the density/prediction arrays when verifying
+hardware placement: Torch `.device` and `.is_cuda` reveal tensor placement,
+CuPy `.device` identifies its GPU, and NumPy arrays are on CPU. Do not rely on
+`model.device` or `backend_` alone as evidence of CUDA execution. For an
+explicit CPU workflow, use NumPy inputs with `device="cpu", backend="numpy"`.
+See [device and memory](../../guides/device-and-memory.md) for further
+placement checks.
 
 First run all steps in “CPU example 1: fit and evaluate a density.” The snippet reuses that section's `kde.samples_`, `grid`, and `fit_kde`, changing the array backend without creating another dataset. It requires working CuPy/CUDA and cannot run on a CPU-only installation; a missing explicit backend is not silently replaced with NumPy.
 

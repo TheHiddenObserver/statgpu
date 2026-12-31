@@ -1,7 +1,7 @@
 # Survival and smoothing API reference
 
 > Language: English  
-> Last updated: 2026-10-22<br>
+> Last updated: 2026-12-30<br>
 > Switch: [Chinese](../../cn/reference/survival-smoothing-api.md)
 
 Use this page to look up a call after the [CoxPH](../models/coxph.md), [GAM](../models/nonparametric/semiparametric.md), or [nonparametric](../models/nonparametric/nonparametric.md) walkthrough. Signatures below include public arguments and defaults; `*` starts keyword-only arguments. Shape notation: `n` training rows, `p` features, `q` query rows, `r` response columns. Fitted methods require a successful fit. Generic [parameter management](estimator-api.md#parameter-management) and [inference helpers](estimator-api.md#inference-helpers) are documented separately. Generic resampling helpers do not automatically supply model-valid survival inference or GAM confidence bands. Floating-point model calculations on this page use float64 rather than preserving a float32 input dtype; backend-native numeric predictions still have the fitted array-library type.
@@ -209,8 +209,7 @@ GAM.summary()
 
 
 - `fit`: finite numeric `(n,p)` or single-feature `(n,)` `X`; one finite response per row. A one-column `y` is flattened. `y=None` is not a usable missing-target fit. Returns `self`. Only `X` and `y` are used: additional `fit_params`, including `sample_weight`, are currently ignored and do not enable weighted fitting. Do not pass them.
-- `predict`: `(q,p)`, or a vector interpreted according to fitted feature count; returns a NumPy `(q,)` even after GPU fitting. Reuses knots, boundaries, and centering. It does not offer reliable extrapolation.
-- For multi-feature Torch GAM prediction, use explicit `(q,p)` queries, including `(1,p)` for one point; the current vector shape check raises `TypeError`.
+- `predict`: `(q,p)`, or a vector interpreted according to fitted feature count (including a length-`p` single-row query vector across NumPy, CuPy, and Torch); returns a NumPy `(q,)` even after GPU fitting. Reuses knots, boundaries, and centering. It does not offer reliable extrapolation.
 - `summary`: prints and returns a dictionary with `n_features`, `n_splines_per_feature`, `spline_degree`, `penalty_order`, `smoothing_parameter`, `effective_df`, `intercept`, and, only after automatic selection, `gcv_score`.
 - Fitted fields: backend-native `coef_` of length `1+sum(n_basis_j)` and per-feature `knots_`; scalar `intercept_`, `edf_`, `lam_`; `gcv_score_` is a float for automatic selection and `None` for fixed lambda; `n_features_` is an integer. Coefficients describe centered basis functions, not raw-feature slopes.
 - Large finite lambda can make trace-scaled stabilization shrink the intended unpenalized intercept and other penalty-nullspace directions. Check training-mean preservation and validate the original objective; finite GCV/predictions are insufficient. See the [large-lambda limitation](../models/nonparametric/semiparametric.md#large-smoothing-penalties-and-the-intercept).
@@ -302,21 +301,18 @@ before fitting, and apply the density Jacobian when reporting KDE in the
 original units. See [small coordinate scales](../models/nonparametric/nonparametric.md#small-coordinate-scales)
 for the transformation, an observed counterexample, and validation limits.
 
-KDE enforces explicit accelerator requests: `device="cuda"` requires CuPy CUDA
-and `backend="auto"` or `"cupy"`; `device="torch"` requires Torch CUDA and
-`backend="auto"` or `"torch"`. Unavailable accelerators and conflicting backend
-requests raise errors rather than running on CPU. `device="cpu"` permits NumPy
-or Torch, not CuPy. With `backend="torch", device="auto"`, native tensors keep
+Both KDE and `KernelRegression` enforce explicit accelerator requests:
+`device="cuda"` requires CuPy CUDA and `backend="auto"` or `"cupy"`;
+`device="torch"` requires Torch CUDA and `backend="auto"` or `"torch"`.
+Unavailable accelerators and conflicting backend requests raise errors rather
+than running on CPU, including for CPU input. `device="cpu"` permits NumPy or
+Torch, not CuPy. With `backend="torch", device="auto"`, native tensors keep
 their device and host inputs use Torch CPU unless an explicit global device
 setting requests an accelerator. With `backend="auto"`, estimator/global device
-policy selects the library, not input type. Interval helpers expose `backend`,
-not a separate `device` argument.
-
-Kernel regression still has explicit-device exceptions: CPU inputs may remain
-on Torch CPU despite `device="torch"` or `"cuda"`, and `backend="numpy"` can
-override those requests. Verify `samples_` and prediction placement before
-requiring GPU execution. Torch `.device`/`.is_cuda` and CuPy `.device` identify
-placement; `backend_` alone does not. See [device guidance](../guides/device-and-memory.md).
+policy selects the library, not input type. Verify `samples_` and prediction
+placement via Torch `.device`/`.is_cuda` and CuPy `.device`; `backend_` alone
+does not prove CUDA placement. Interval helpers expose `backend`, not a
+separate `device` argument. See [device guidance](../guides/device-and-memory.md).
 
 
 Fitted attributes: `samples_` `(n,p)`, normalized `weights_` `(n,)`, scalar `bandwidth_factor_`, `bandwidth_info_` (selection result or `None` for numeric bandwidth), `covariance_` and `inv_covariance_` `(p,p)`, scalar `norm_const_` and `inv_norm_const_`, `kernel_`, `backend_`, `n_samples_`, and `n_features_`. `to_numpy_metadata()` returns a dictionary with `bandwidth_factor`, `bandwidth_selection`, `n_samples`, `n_features`, `backend`, `kernel`, `covariance`, `inv_covariance`, and `weights`; arrays are host NumPy arrays.
@@ -444,9 +440,8 @@ This option does not limit NumPy bootstrap or normal intervals.
 
 See [native KDE bootstrap](../guides/native-kde-bootstrap.md) for selector
 refitting, weighted resampling, RNG state consumption and memory details.
-Regression `bandwidth_per_feature` remains unsupported on Torch; use `backend="numpy"`
-with CPU arrays for those absolute widths rather than replacing them with a
-statistically different scalar factor.
+Torch kernel regression also supports scalar and vector `bandwidth_per_feature`
+with `kernel_metric="diagonal"`.
 
 ## Lower-level bandwidth selectors
 

@@ -3,8 +3,6 @@
 CPU Torch evidence is explicit. Strict xfails describe unresolved production
 defects rather than endorsing their present behavior as an API contract.
 """
-import linecache
-from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -13,6 +11,7 @@ from numpy.testing import assert_allclose
 from scipy.interpolate import BSpline
 from scipy.linalg import null_space
 
+from statgpu._config import Device, _device_manager
 from statgpu.nonparametric import (
     KernelDensityEstimator,
     KernelRegression,
@@ -22,7 +21,6 @@ from statgpu.nonparametric import (
     kde_confidence_interval,
 )
 from statgpu.nonparametric.kernel_methods import KernelPCA, Nystroem
-from statgpu.nonparametric.kernel_smoothing import _kernel_common, _kernel_regression
 from statgpu.nonparametric.splines import (
     SplineTransformer,
     natural_cubic_spline_basis,
@@ -34,37 +32,12 @@ Y = np.arange(4.)
 WEIGHTS = np.array([1., 2., 3., 4.])
 
 
-class _TorchSizeMethodError(Exception):
-    """A known helper tries to convert Tensor.size itself into an integer."""
-
-
 class _NaturalConstantMismatch(Exception):
     """The rescaled natural basis cannot represent the constant function."""
 
 
 class _NaturalCurvatureMismatch(Exception):
     """Rescaled endpoint curvature violates the natural boundary condition."""
-
-
-@contextmanager
-def _known_torch_size_failure(helper, size_check):
-    try:
-        yield
-    except TypeError as error:
-        traceback = error.__traceback__
-        while traceback.tb_next is not None:
-            traceback = traceback.tb_next
-        # Pin both the message and the precise failing helper/size expression.
-        # Other errors in the public call (including signature errors) propagate.
-        if (
-            str(error) == "int() argument must be a string, a bytes-like object or a real number, "
-            "not 'builtin_function_or_method'"
-            and traceback.tb_frame.f_code is helper.__code__
-            and linecache.getline(traceback.tb_frame.f_code.co_filename, traceback.tb_lineno).strip()
-            == size_check
-        ):
-            raise _TorchSizeMethodError(str(error)) from error
-        raise
 
 
 @pytest.mark.parametrize("language", ["en", "cn"])
@@ -75,8 +48,8 @@ def test_torch_restrictions_present_in_learner_and_complete_reference(language):
         if language == "cn":
             anchor = "### 当前 Torch 限制" if "models" in relative else "### Torch 参数限制"
         section = text.split(anchor, 1)[1].split("\n## ", 1)[0]
-        # Shared weight/query shape helpers and KDE bootstrap are repaired;
-        # per-feature regression widths and spline vectors remain restricted.
+        # Shared weight/query shape helpers, per-feature regression widths,
+        # spline vectors, and KDE bootstrap are all supported on Torch.
         for required in ("bandwidth_per_feature", "bootstrap", "NumPy", "CPU"):
             assert required.lower() in section.lower()
         assert ("weights" in section.lower()) if language == "en" else ("权重" in section)
@@ -87,7 +60,8 @@ def test_torch_restrictions_present_in_learner_and_complete_reference(language):
 def test_natural_boundary_warning_is_scale_specific_and_not_a_repair_claim(language):
     text = (ROOT / f"docs/{language}/models/nonparametric/splines.md").read_text()
     assert "1e6" in text
-    assert "TypeError" in text and "(1,p)" in text
+    assert "(1,p)" in text
+    assert "TypeError" not in text
     if language == "en":
         assert "does not make the constraints" in text
         assert "independently\nverified natural-spline" in text
@@ -97,7 +71,8 @@ def test_natural_boundary_warning_is_scale_specific_and_not_a_repair_claim(langu
         assert "经过独立验证的自然样条构造" in text
         assert "每个训练折内学习节点" in text
     gam = (ROOT / f"docs/{language}/models/nonparametric/semiparametric.md").read_text()
-    assert "TypeError" in gam and "X[:1]" in gam
+    assert "X[:1]" in gam
+    assert "TypeError" not in gam
 
 
 def test_runtime_help_matches_documented_restrictions_and_result_scope():
@@ -125,12 +100,17 @@ def test_explicit_matrix_queries_work_on_torch_cpu_and_match_numpy(kind):
     assert_allclose(actual.numpy(), fit("numpy").predict(X[:1]), rtol=1e-10, atol=1e-10)
 
 
-def test_spline_transformer_explicit_matrix_query_on_torch_cpu():
+def test_spline_transformer_explicit_matrix_query_on_torch_cpu(monkeypatch):
     torch = pytest.importorskip("torch")
-    actual = SplineTransformer(device="cpu").fit(torch.tensor(X)).transform(torch.tensor(X[:1]))
+    monkeypatch.setattr(_device_manager, "_current_device", Device.AUTO)
+    actual = SplineTransformer(device="auto").fit(torch.tensor(X)).transform(torch.tensor(X[:1]))
     expected = SplineTransformer(device="cpu").fit(X).transform(X[:1])
-    assert actual.device.type == "cpu"
+    assert isinstance(actual, torch.Tensor) and actual.device.type == "cpu"
     assert_allclose(actual.numpy(), expected, atol=1e-12)
+    # Explicit device="cpu" converts Torch CPU input onto the NumPy CPU backend.
+    explicit_cpu = SplineTransformer(device="cpu").fit(torch.tensor(X)).transform(torch.tensor(X[:1]))
+    assert isinstance(explicit_cpu, np.ndarray)
+    assert_allclose(explicit_cpu, expected, atol=1e-12)
 
 
 def test_numpy_preserves_requested_weights_and_absolute_widths():
@@ -169,44 +149,34 @@ def test_weighted_torch_fit_should_accept_valid_weights(kind):
     assert_allclose(model.weights_.numpy(), WEIGHTS / WEIGHTS.sum())
 
 
-@pytest.mark.xfail(strict=True, raises=_TorchSizeMethodError, reason="Issue #223: Torch Tensor.size breaks both scalar and vector absolute bandwidths")
 @pytest.mark.parametrize("widths", [.5, [.5, .5]])
-def test_torch_absolute_widths_should_accept_scalar_or_vector(widths):
-    pytest.importorskip("torch")
-    with _known_torch_size_failure(
-        _kernel_regression._as_bandwidth_per_feature,
-        "if int(bw.size) == 1 and int(n_features) > 1:",
-    ):
-        model = fit_kernel_regression(X, Y, bandwidth_per_feature=widths,
-                                      kernel_metric="diagonal", backend="torch")
-    assert_allclose(model.covariance_.numpy(), .25 * np.eye(2))
-
-
-@pytest.mark.parametrize("kind", [
-    "kde", "regression",
-    pytest.param("transformer", marks=pytest.mark.xfail(
-        strict=True, raises=_TorchSizeMethodError,
-        reason="Issue #223: spline vector shape check still uses Tensor.size as an integer",
-    )),
-])
-def test_torch_multivariate_vector_should_match_matrix_query(kind):
+def test_torch_absolute_widths_should_accept_scalar_or_vector(widths, monkeypatch):
     torch = pytest.importorskip("torch")
+    monkeypatch.setattr(_device_manager, "_current_device", Device.AUTO)
+    model = fit_kernel_regression(X, Y, bandwidth_per_feature=widths,
+                                  kernel_metric="diagonal", backend="torch")
+    assert isinstance(model.covariance_, torch.Tensor)
+    assert_allclose(model.covariance_.detach().cpu().numpy(), .25 * np.eye(2))
+    expected = fit_kernel_regression(
+        X, Y, bandwidth_per_feature=widths, kernel_metric="diagonal", backend="numpy"
+    ).predict(X[:1])
+    assert_allclose(model.predict(X[:1]).detach().cpu().numpy(), expected, rtol=1e-10, atol=1e-10)
+
+
+@pytest.mark.parametrize("kind", ["kde", "regression", "transformer"])
+def test_torch_multivariate_vector_should_match_matrix_query(kind, monkeypatch):
+    torch = pytest.importorskip("torch")
+    monkeypatch.setattr(_device_manager, "_current_device", Device.AUTO)
     if kind == "kde":
         model = fit_kde(X, backend="torch")
     elif kind == "regression":
         model = fit_kernel_regression(X, Y, backend="torch")
     else:
-        model = SplineTransformer(device="cpu").fit(torch.tensor(X))
-    # Establish the working control and prepare inputs outside the known failure.
-    expected = model.predict(torch.tensor(X[:1])).numpy()
-    query = torch.tensor(X[0])
-    helper = (SplineTransformer._prepare_X if kind == "transformer"
-              else _kernel_common._as_points_2d)
-    size_check = ("elif int(X_arr.size) == expected_features:" if kind == "transformer"
-                  else "elif int(arr.size) == n_features:")
-    with _known_torch_size_failure(helper, size_check):
-        prediction = model.predict(query)
-    assert_allclose(prediction.numpy(), expected)
+        model = SplineTransformer(device="auto").fit(torch.tensor(X))
+    expected = model.predict(torch.tensor(X[:1])).detach().cpu().numpy()
+    prediction = model.predict(torch.tensor(X[0]))
+    assert isinstance(prediction, torch.Tensor)
+    assert_allclose(prediction.detach().cpu().numpy(), expected, rtol=1e-12, atol=1e-12)
 
 
 def test_torch_bootstrap_should_accept_equal_weight_samples():

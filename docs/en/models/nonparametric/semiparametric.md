@@ -1,7 +1,7 @@
 # GAM (Generalized Additive Model)
 
 > Language: English  
-> Last updated: 2026-10-09
+> Last updated: 2026-12-30
 > This page: Model documentation  
 > Switch: [Chinese](../../../cn/models/nonparametric/semiparametric.md)
 
@@ -155,8 +155,7 @@ needed; changing `lam` changes the statistical problem and is not a repair.
 
 - `fit(X, y)` converts real numeric inputs to float64 and takes finite `X` of shape `(n_samples, n_features)` and one continuous target per row, normally `(n_samples,)`. A 1D `X` is treated as one feature; `y` is flattened, so a single-column target also works. Empty data, mismatched lengths, nonfinite values, and constant feature columns raise `ValueError`. Do not add your own all-ones intercept column.
 - Use numeric continuous predictors. Quantile knots may coincide for heavily tied/discrete features; duplicates are removed, and knots at the training boundary can cause a `ValueError`. Do not assume a large basis makes categorical data suitable for smoothing.
-- `predict(X)` requires the same feature count and order. Prefer an explicit `(n_query, n_features)` array. For one fitted feature a 1D vector means several queries; for several fitted features a length-`n_features_` vector means one query. Predictions are a **NumPy array** of shape `(n_query,)`, including after GPU fitting.
-- For multi-feature Torch models, keep queries explicitly two-dimensional, including `(1, n_features_)` for one row. The current vector shape check raises `TypeError` on Torch; use `X[:1]` rather than `X[0]`.
+- `predict(X)` requires the same feature count and order. Prefer an explicit `(n_query, n_features)` array (such as `X[:1]` for one row); for one fitted feature a 1D vector means several queries, and for several fitted features a length-`n_features_` vector means one query across NumPy, CuPy, and Torch. Predictions are a **NumPy array** of shape `(n_query,)`, including after GPU fitting.
 - The training knots and boundaries are reused at prediction time. Outside a feature's training range its B-spline basis is zero before centering; this is not a reliable linear or smooth extrapolation rule. Restrict interpretation to supported ranges.
 - The additive model can miss interactions. Highly correlated predictors can make separate smooth effects hard to interpret even when predictions are useful.
 - No coefficient standard errors, p-values, confidence bands, `cov_type`, sample-weight fit, or family/link likelihood is implemented here. EDF and GCV do not supply uncertainty intervals.

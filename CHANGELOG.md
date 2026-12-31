@@ -2,6 +2,17 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — strict device routing, Torch shape checks, and inference correctness
+
+- Enforced strict explicit accelerator requests (`device="cuda"` -> CuPy CUDA, `device="torch"` -> Torch CUDA, rejecting conflicting `backend`/`device` pairs and unavailable accelerators instead of silently running on CPU) across `KernelRegression`, `SplineTransformer`, `_auto_backend_from_device`, and global `set_device("cuda")` via `BaseEstimator._get_backend`, while preserving native input placement under `device="auto"` and fitted-device affinity in `SplineTransformer.transform` (#231).
+- Replaced remaining NumPy-only `.size` checks with backend-safe `shape[0]` checks in `_as_bandwidth_per_feature`, `SplineTransformer._prepare_X`, and `GAM.predict` so scalar/vector `bandwidth_per_feature` and 1D multivariate query vectors work on Torch (#223).
+- Preserved `NaN` observations as `NaN` across all 10 affected native distribution PDF/PMF methods (`uniform`, `expon`, `chi2`, `gamma`, `beta`, `f`, `weibull_min`, `lognorm`, `poisson`, `binom`) across NumPy, CuPy, and Torch (#186).
+- Replaced Torch's singular-endpoint Chebyshev incomplete-beta quadrature with a float64 symmetry + modified Lentz continued fraction (`use_lut=False` forward `betainc` and all inverse residuals) and per-element bracketed Newton-bisection refinement in `TorchSpecialFunctions.betaincinv` (while `use_lut=True` retains the forward SciPy LUT), repairing `a < 1` / `b < 1` forward `use_lut=False` CDF/SF and both-mode PPF/ISF (including `beta(0.5, 0.5)`, `t(df=1)`, `f(dfn=1, dfd=10)`) (#201).
+- Extended bootstrap `statistic_hint="mean"` to reduce all non-batch axes for single `(n,)`, `(n, 1)`, and `(n, p)` inputs across IID, stratified, block, equal-size cluster, and unequal-size cluster paths (#200).
+- Enforced `force_vectorized=True` on every resampling batch (including final one-row batches) across all batched `bootstrap_statistic` and `permutation_test` loops (#209).
+- Extended missing-label pre-validation and complete row-coverage checks to `strata` and `groups` (in addition to `clusters`) across `bootstrap_statistic`, `permutation_test`, and `BaseEstimator` wrappers, preventing omitted rows and uninitialized batch entries (#214).
+- Refreshed `statgpu/inference/_distributions_backend.py` and `statgpu/semiparametric/_gam.py` source dependency digests in `dev/benchmarks/full_coverage_manifest.json`, pinned Python 3.9 in `.github/workflows/panel-stage-c-torch-cpu.yml` to `ubuntu-24.04`, updated bilingual docs and docstrings, and added comprehensive CPU + physical-GPU regression tests in `dev/tests/test_p1_batch1_correctness.py`.
+
 ## Unreleased — internal simplification
 
 - Consolidated PGLM finite-validation cleanup in the reset contract without changing fit wrapper order or failure rollback.

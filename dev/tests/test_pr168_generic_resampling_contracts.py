@@ -93,7 +93,7 @@ def test_unequal_cluster_row_counts_match_complete_seeded_draws(use_estimator):
     assert result.metadata['variable_sample_size'] is True
 
 
-def test_unequal_cluster_forced_vectorization_requires_one_dimensional_mean_hint():
+def test_unequal_cluster_forced_vectorization_requires_single_array_mean_hint():
     values = np.arange(6.)
     labels = np.repeat(np.arange(3), [1, 2, 3])
     options = dict(clusters=labels, strategy='cluster', n_resamples=17,
@@ -112,8 +112,15 @@ def test_unequal_cluster_forced_vectorization_requires_one_dimensional_mean_hint
                                    random_state=7, backend='numpy')
     np.testing.assert_allclose(actual.samples, expected.samples)
     assert observed_calls == [(6,)]
-    with pytest.raises(ValueError, match='one-dimensional'):
-        bootstrap_statistic(np.mean, values[:, None], statistic_hint='mean', **options)
+    matrix_hinted = bootstrap_statistic(
+        np.mean, values[:, None], statistic_hint='mean', **options,
+    )
+    np.testing.assert_allclose(matrix_hinted.samples, expected.samples)
+    with pytest.raises(ValueError, match='single input array'):
+        bootstrap_statistic(
+            lambda a, b: float(np.mean(a) + np.mean(b)),
+            values, values, statistic_hint='mean', **options,
+        )
 
 
 @pytest.mark.parametrize('language', ['en', 'cn'])
@@ -129,17 +136,17 @@ def test_free_resampling_arguments_and_limitations_are_readable(language):
             assert field in text
     if language == 'en':
         assert 'variable row counts' in guide
-        assert 'one-dimensional array' in reference
+        assert '(n, p)' in reference
         assert 'Clusters are never truncated or padded' in reference
-        assert 'rejects missing cluster labels' in guide
-        assert 'NaN stratum labels' in reference
+        assert 'reject missing labels' in guide
+        assert 'Missing `strata` or `clusters` labels' in reference
         assert 'Unequal-size groups can be truncated' not in guide
     else:
         assert '不同的重采样行数' in guide
-        assert '一维数组' in reference
+        assert '(n, p)' in reference
         assert '不截断或填充群组' in reference
-        assert '缺失群组标签会抛出' in guide
-        assert 'NaN 分层标签' in reference
+        assert '都会拒绝缺失标签' in guide
+        assert '缺失分层或群组标签' in reference
         assert '不等大小群组可能被截断' not in guide
 
 
@@ -152,7 +159,7 @@ def test_resampling_public_help_matches_backend_and_batch_surface():
             'equivalence is not checked' in text.replace('\n', ' ')
         )
     assert 'unequal' in bootstrap_statistic.__doc__.lower()
-    assert 'one-dimensional' in bootstrap_statistic.__doc__
+    assert '(n, p)' in bootstrap_statistic.__doc__
 
 
 def test_estimator_bootstrap_help_describes_whole_cluster_sampling():
@@ -196,4 +203,4 @@ def test_vectorized_callback_handles_final_single_row_batch(kind):
     assert np.isfinite(result.samples).all()
     for function in (bootstrap_statistic, permutation_test):
         text = ' '.join(inspect.getdoc(function).split())
-        assert 'later incompatible batch can still fall back to scalar calls' in text
+        assert 'any incompatible batch raises ValueError instead of falling back to scalar calls' in text

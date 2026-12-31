@@ -128,7 +128,7 @@ p 值是原假设成立时的尾概率，不是原假设为真的概率。这里
 
 ## 计算密度前先检查缺失观测
 
-分布参数和观测值需要分别检查。目前，`uniform`、`expon`、`chi2`、`gamma`、`beta`、`f`、`weibull_min`、`lognorm` 的 PDF，以及 Poisson 和二项分布的 PMF，可能把 NaN 观测值的结果变成 `0.0`。零不能代表缺失值，这种结果会干扰似然或密度汇总。调用前应拒绝缺失观测，或采用有依据的缺失数据处理方法，不要随意用一个数值替换 NaN。
+分布参数和观测值需要分别检查。在未发布源码中，全部原生 PDF 与 PMF 方法（包括 `uniform`、`expon`、`chi2`、`gamma`、`beta`、`f`、`weibull_min`、`lognorm`、`poisson` 与 `binom`）都会把 `NaN` 观测值保留为 `NaN`，不会将其转为 `0.0`（已发布的 0.3.0 在上述十个方法上可能返回 `0.0`）。在计算似然或汇总密度前仍应先拒绝或妥善处理缺失观测，不要随意用某个数值替换 `NaN`。
 
 ```python
 # Example: validate_density_inputs
@@ -271,11 +271,9 @@ print("Quantiles:", np.round(reference_values, 6))
 
 预期分位数为 `[-2.228139, -1.372184, 1.372184, 2.228139]`。断言只验证这几个适中概率以及 `df=10`，不能据此推断全局误差上界、GPU 一致性或加速倍数。重复调用同一个固定对象可保留实例级缓存，代理则会在每次调用时构造分布对象。
 
-### Torch 小形状参数的备用算法限制
+### Torch 小形状参数的备用算法行为
 
-Torch 缺少原生不完全 beta 函数时，数值备用算法即使在普通概率范围内也可能严重失准。例如，`use_lut=False` 时，`beta.cdf(0.5, a=0.5, b=0.5)` 可能返回 `1`，而正确值为 `0.5`。逆不完全 beta 的修正步骤在**两种 LUT 设置下**都会调用同一个备用算法：`t.ppf(0.9, df=1)` 可能返回约 `100000`，而正确值约为 `3.077684`。形状参数小于 1 的 beta 分位数，以及分子自由度较小的 F 分位数，也会受影响。结果为有限数并不说明计算正确，开启 LUT 也无法修复这些逆函数调用。
-
-在逐项核对所需 Torch 方法和参数之前，这些情形应显式使用 NumPy 或 SciPy：
+在未发布源码中，Torch 缺少原生不完全 beta 函数时，标量 `use_lut=False` 前向备用路径采用 float64 正则化连分式（消除了奇异端点梯形积分误差），而 `use_lut=True` 保留前向 SciPy 查找表；逆分位数（`ppf`/`isf`）在 `use_lut=True` 与 `use_lut=False` 两种模式下均使用连分式与逐元素区间保护的 Newton-二分修正，准确处理小于 1 的正形状参数（如 `beta(0.5, 0.5)`、`t(df=1)`、`f(dfn=1, dfd=10)`）。已发布的 0.3.0 仍使用奇异端点积分并会导致失真，0.3.0 用户应显式改用 NumPy/SciPy；处理极端尾部时仍建议核对参考结果：
 
 ```python
 # Example: small_shape_quantiles
@@ -290,7 +288,7 @@ np.testing.assert_allclose(quantiles, stats.cauchy.ppf(q), atol=1e-12)
 print("df=1 quantiles:", np.round(quantiles, 6))
 ```
 
-预期分位数为 `[-3.077684, 0.0, 3.077684]`；`df=1` 的 Student t 分布就是标准 Cauchy 分布。`backend="auto"` 仍可能选择 Torch，不能作为 CPU 备用方案。恰好在 `df=1` 或 `df=2` 时，专用的 `t.two_sided_pvalue` 和 `t.two_sided_critical_value` 采用另一组稳定公式；不能据此推断通用 `cdf`、`sf`、`ppf`、`isf` 路径也正确。
+预期分位数为 `[-3.077684, 0.0, 3.077684]`；`df=1` 的 Student t 分布就是标准 Cauchy 分布。恰好在 `df=1` 或 `df=2` 时，专用的 `t.two_sided_pvalue` 和 `t.two_sided_critical_value` 仍保留各自的解析公式。
 
 ## 为额外分布显式启用 SciPy 回退
 

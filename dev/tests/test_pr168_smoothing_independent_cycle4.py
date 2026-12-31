@@ -1,8 +1,8 @@
 """Independent S1-S6 documentation regressions for the fourth PR168 review.
 
-All numerical checks here run on CPU. Strict xfails retain the unresolved kernel
-regression and spline routing defects. Kernel-feature placement is a regression
-contract now; its availability-only mock does not establish physical CUDA parity.
+All numerical checks here run on CPU. Kernel regression, spline, and
+kernel-feature placement are regression contracts now; availability-only
+mocks do not establish physical CUDA parity.
 """
 
 import inspect
@@ -247,13 +247,7 @@ def _assert_accelerator_arrays(arrays, device, torch):
         )
 
 
-@pytest.mark.parametrize("kind", [
-    "kde",
-    pytest.param("regression", marks=pytest.mark.xfail(
-        strict=True, raises=_ExplicitAcceleratorPlacementError,
-        reason="Issue #231: kernel regression can still ignore explicit accelerators",
-    )),
-])
+@pytest.mark.parametrize("kind", ["kde", "regression"])
 @pytest.mark.parametrize("input_kind", ["numpy", "torch_cpu"])
 @pytest.mark.parametrize("device,backend", [
     ("torch", "auto"), ("torch", "torch"), ("cuda", "torch"),
@@ -272,21 +266,22 @@ def test_smoothers_should_honor_explicit_accelerator_or_raise(kind, input_kind, 
             model = KernelRegression(**options).fit(X, np.linspace(0, 1, 15))
         output = model.predict(X[:2])
     except ValueError as error:
-        # KDE now rejects contradictory explicit library/device requests.
-        if kind == "kde" and re.search(r"requires backend=.*not backend=", str(error)):
+        # Both KDE and KernelRegression reject contradictory explicit library/device requests.
+        if re.search(r"requires backend=.*not backend=", str(error)):
             return
         raise
     except RuntimeError as error:
         # A corrected unavailable-backend error satisfies the intended contract.
-        if re.search(r"unavailable|not available|not installed|no GPU backend|CuPy is required|requires a working .* CUDA backend",
-                     str(error), re.IGNORECASE):
+        if re.search(
+            r"unavailable|not available|not installed|no GPU backend|CuPy is required"
+            r"|requires a working .* CUDA backend|torch\.cuda\.is_available",
+            str(error), re.IGNORECASE,
+        ):
             return
         raise
     _assert_accelerator_arrays([model.samples_, output], device, torch)
 
 
-@pytest.mark.xfail(strict=True, raises=_ExplicitAcceleratorPlacementError,
-                   reason="Issue #231: Torch CPU spline input overrides explicit device")
 @pytest.mark.parametrize("device", ["torch", "cuda"])
 def test_spline_should_honor_explicit_accelerator_with_torch_cpu_input_or_raise(device):
     torch = pytest.importorskip("torch")
@@ -295,8 +290,11 @@ def test_spline_should_honor_explicit_accelerator_with_torch_cpu_input_or_raise(
         model = SplineTransformer(n_knots=5, device=device).fit(X)
         output = model.transform(X[:2])
     except RuntimeError as error:
-        if re.search(r"unavailable|not available|not installed|no GPU backend|CuPy is required",
-                     str(error), re.IGNORECASE):
+        if re.search(
+            r"unavailable|not available|not installed|no GPU backend|CuPy is required"
+            r"|requires a working .* CUDA backend|torch\.cuda\.is_available",
+            str(error), re.IGNORECASE,
+        ):
             return
         raise
     _assert_accelerator_arrays([*model.knots_, output], device, torch)

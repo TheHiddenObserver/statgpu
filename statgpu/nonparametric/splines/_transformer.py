@@ -4,12 +4,13 @@ from __future__ import annotations
 
 __all__ = ["SplineTransformer"]
 
+from contextlib import nullcontext
 from typing import Optional, Union
 
 import numpy as np
 
 from statgpu._base import BaseEstimator
-from statgpu._config import Device
+from statgpu._config import Device, _get_configured_device
 from statgpu.backends import (
     _get_xp,
     _to_float_scalar,
@@ -18,7 +19,8 @@ from statgpu.backends import (
     xp_full,
     xp_zeros,
 )
-from statgpu.covariance._empirical import _detect_backend
+from statgpu.backends._utils import _cupy_dev, _torch_dev
+from statgpu.nonparametric.kernel_smoothing._kernel_common import _as_backend_float64
 
 
 def _copy_array(x):
@@ -50,18 +52,19 @@ class SplineTransformer(BaseEstimator):
     finite real arrays and basis calculations use float64. This transformer
     constructs features, not a response model or coefficient inference.
 
-    Current routing gives supplied Torch tensors priority over device.
-    Torch CPU input can keep knots_ and transformed features on CPU even
-    with explicit device='torch' or 'cuda'. With NumPy inputs, an unavailable
-    accelerator can instead raise. Inspect each knots_ array and returned
-    basis: Torch .device/.is_cuda, CuPy .device, or NumPy CPU ownership.
-    The configured device alone is insufficient. For a predictable CPU
-    path, use NumPy inputs with device='cpu'. These are current exceptions
-    to the intended convention that explicit accelerators are required.
+    Explicit ``device='torch'`` and ``device='cuda'`` require Torch CUDA or
+    CuPy CUDA respectively and raise rather than silently running on CPU,
+    including for Torch CPU inputs. Explicit ``device='cpu'`` uses NumPy CPU.
+    With ``device='auto'`` (and an automatic global device policy), native
+    Torch and CuPy inputs preserve their backend and device placement; host
+    inputs follow automatic backend resolution. Fitted state stays on the
+    fitted backend and device during ``transform`` (verify placement via
+    Torch ``.device/.is_cuda``, CuPy ``.device``, or NumPy CPU ownership).
 
-    On Torch, a multivariate single-query vector currently raises TypeError.
-    Preserve its row dimension, for example X[:1] rather than X[0]. Explicit
-    two-dimensional queries return (n_query,n_features_out_) basis arrays.
+    Single multivariate query vectors of shape ``(n_features_in_,)`` are
+    normalized to ``(1, n_features_in_)`` across NumPy, CuPy, and Torch.
+    Explicit two-dimensional queries return ``(n_query, n_features_out_)``
+    basis arrays.
 
     Parameters
     ----------
@@ -86,8 +89,10 @@ class SplineTransformer(BaseEstimator):
         extend its tangent, or continue its polynomial piece, respectively.
         These rules extrapolate features, not a validated response relationship.
     device : str or Device, default='auto'
-        Requested 'cpu', 'cuda', 'torch', or 'auto'; see the current Torch
-        input-priority limitation above and check actual array placement.
+        Requested 'cpu' (NumPy), 'cuda' (CuPy CUDA), 'torch' (Torch CUDA), or
+        'auto'. Explicit accelerators require their CUDA backend and raise if
+        unavailable; check array placement via Torch .device/.is_cuda or CuPy
+        .device when using 'auto'.
     n_jobs : int or None, default=None
         Shared estimator option; does not parallelize basis construction.
 
@@ -144,24 +149,46 @@ class SplineTransformer(BaseEstimator):
             )
         self._extrapolation_ = mode
 
-    def _prepare_X(self, X, expected_features=None):
-        backend_name = _detect_backend(X, self._get_compute_device())
-        xp = _get_xp(backend_name)
-        ref = None
-        if backend_name == "torch":
-            import torch
+    def _requested_device(self) -> Device:
+        """Keep explicit global settings distinct from automatic selection."""
+        return _get_configured_device() if self._device == Device.AUTO else self._device
 
-            if isinstance(X, torch.Tensor):
+    def _prepare_X(self, X, expected_features=None, *, fitted: bool = False):
+        if fitted:
+            backend_name = self._backend_name
+            xp = self._xp
+            ref = self._fit_ref_
+        else:
+            requested = self._requested_device()
+            torch_dev = _torch_dev(X)
+            cupy_dev = _cupy_dev(X)
+            if requested == Device.AUTO and (torch_dev is not None or cupy_dev is not None):
+                backend_name = "torch" if torch_dev is not None else "cupy"
+                xp = _get_xp(backend_name)
                 ref = X
             else:
-                dev = self._get_compute_device()
-                target = "cuda" if dev.value in ("torch", "cuda") else "cpu"
-                ref = torch.empty(0, dtype=torch.float64, device=target)
-        X_arr = xp_asarray(X, dtype=xp.float64, xp=xp, ref_arr=ref)
+                backend = self._get_backend(backend="auto")
+                backend_name = backend.name
+                xp = backend.xp
+                if backend_name == "torch":
+                    configured = getattr(backend, "_device", "cuda")
+                    if configured == "cpu":
+                        target = "cpu"
+                    elif torch_dev is not None and torch_dev.type == "cuda":
+                        target = torch_dev
+                    else:
+                        target = configured
+                    ref = xp.empty((), dtype=xp.float64, device=target)
+                elif backend_name == "cupy":
+                    ref = X if cupy_dev is not None else None
+                else:
+                    ref = None
+
+        X_arr = _as_backend_float64(X, xp, ref_arr=ref, name="X")
         if X_arr.ndim == 1:
             if expected_features is None or expected_features == 1:
                 X_arr = X_arr.reshape(-1, 1)
-            elif int(X_arr.size) == expected_features:
+            elif int(X_arr.shape[0]) == expected_features:
                 X_arr = X_arr.reshape(1, -1)
             else:
                 raise ValueError("X shape is incompatible with fitted feature count")
@@ -207,7 +234,7 @@ class SplineTransformer(BaseEstimator):
                 result.append(values)
             return result
 
-        custom = xp_asarray(self.knots, dtype=xp.float64, xp=xp, ref_arr=X)
+        custom = _as_backend_float64(self.knots, xp, ref_arr=X, name="knots")
         expected = (int(self.n_knots), n_features)
         if custom.ndim == 1:
             if n_features != 1 or int(custom.shape[0]) != int(self.n_knots):
@@ -234,20 +261,22 @@ class SplineTransformer(BaseEstimator):
         not equal the training range. No response coefficients are fitted.
         """
         self._validate_parameters()
-        backend_name, xp, X_arr = self._prepare_X(X)
-        self.n_features_in_ = int(X_arr.shape[1])
-        self.knots_ = self._build_knots(X_arr, xp)
-        self.boundary_lo_ = _stack([k[0] for k in self.knots_], xp)
-        self.boundary_hi_ = _stack([k[-1] for k in self.knots_], xp)
-        self._n_splines_per_feature = int(self.n_knots) + int(self.degree) - 1
-        block_width = self._n_splines_per_feature - (0 if self.include_bias else 1)
-        if block_width < 1:
-            raise ValueError("degree/n_knots/include_bias produce no output features")
-        self.n_features_out_ = self.n_features_in_ * block_width
-        self._backend_name = backend_name
-        self._xp = xp
-        self._fit_ref_ = X_arr
-        self._fitted = True
+        backend_name, xp, X_arr = self._prepare_X(X, fitted=False)
+        context = X_arr.device if backend_name == "cupy" else nullcontext()
+        with context:
+            self.n_features_in_ = int(X_arr.shape[1])
+            self.knots_ = self._build_knots(X_arr, xp)
+            self.boundary_lo_ = _stack([k[0] for k in self.knots_], xp)
+            self.boundary_hi_ = _stack([k[-1] for k in self.knots_], xp)
+            self._n_splines_per_feature = int(self.n_knots) + int(self.degree) - 1
+            block_width = self._n_splines_per_feature - (0 if self.include_bias else 1)
+            if block_width < 1:
+                raise ValueError("degree/n_knots/include_bias produce no output features")
+            self.n_features_out_ = self.n_features_in_ * block_width
+            self._backend_name = backend_name
+            self._xp = xp
+            self._fit_ref_ = X_arr
+            self._fitted = True
         return self
 
     def _augmented_knots(self, knots, xp, ref):
@@ -349,22 +378,17 @@ class SplineTransformer(BaseEstimator):
         """Return float64 spline features with shape (n_query,n_features_out_).
 
         X must be finite and preserve fitted feature count/order. A vector is
-        multiple queries for one feature or one multivariate query. For Torch,
-        use an explicit matrix even for one multivariate row (X[:1]). Output
-        uses the resolved backend, subject to the class device-routing caveat.
+        multiple queries for one feature or one multivariate query across
+        NumPy, CuPy, and Torch. Output stays on the fitted backend and device.
         Reuses fitted knots and the configured extrapolation rule. Columns
         are grouped by input feature, then ordered by basis function.
         """
         self._check_is_fitted()
-        backend_name, xp, X_arr = self._prepare_X(X, self.n_features_in_)
-        if backend_name != self._backend_name:
-            self.knots_ = [xp_asarray(k, dtype=xp.float64, xp=xp, ref_arr=X_arr) for k in self.knots_]
-            self.boundary_lo_ = xp_asarray(self.boundary_lo_, dtype=xp.float64, xp=xp, ref_arr=X_arr)
-            self.boundary_hi_ = xp_asarray(self.boundary_hi_, dtype=xp.float64, xp=xp, ref_arr=X_arr)
-            self._backend_name = backend_name
-            self._xp = xp
-        blocks = [self._basis(X_arr[:, j], self.knots_[j], xp) for j in range(self.n_features_in_)]
-        X_out = _concatenate(blocks, xp, axis=1)
+        backend_name, xp, X_arr = self._prepare_X(X, self.n_features_in_, fitted=True)
+        context = self._fit_ref_.device if backend_name == "cupy" else nullcontext()
+        with context:
+            blocks = [self._basis(X_arr[:, j], self.knots_[j], xp) for j in range(self.n_features_in_)]
+            X_out = _concatenate(blocks, xp, axis=1)
         if int(X_out.shape[1]) != self.n_features_out_:
             raise RuntimeError(
                 f"internal spline dimension mismatch: expected {self.n_features_out_}, got {int(X_out.shape[1])}"

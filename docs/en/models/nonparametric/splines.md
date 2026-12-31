@@ -1,7 +1,7 @@
 # Spline Basis Functions
 
 > Language: English  
-> Last updated: 2026-10-12
+> Last updated: 2026-12-30
 > This page: Model documentation  
 > Switch: [Chinese](../../../cn/models/nonparametric/splines.md)
 
@@ -204,7 +204,7 @@ The transformer supports four extrapolation rules:
 
 ### Basis computation versus response fitting
 
-These interfaces construct a basis matrix; they do not estimate response-model coefficients. B-spline evaluation is a direct recursive computation, with no regression system to solve. For `cyclic_cubic_spline_basis`, the null space of the periodicity constraint matrix is computed via SVD. `SplineTransformer` evaluates each feature with its own backend-native Cox–de Boor recurrence and explicit extrapolation semantics, subject to the device-placement limitation below. To predict responses, pass the basis matrix to a regression model as in the opening example.
+These interfaces construct a basis matrix; they do not estimate response-model coefficients. B-spline evaluation is a direct recursive computation, with no regression system to solve. For `cyclic_cubic_spline_basis`, the null space of the periodicity constraint matrix is computed via SVD. `SplineTransformer` evaluates each feature with its own backend-native Cox–de Boor recurrence and explicit extrapolation semantics, honoring explicit device placement as described below. To predict responses, pass the basis matrix to a regression model as in the opening example.
 
 ## Covariance / Inference
 
@@ -216,15 +216,17 @@ Spline basis functions are deterministic computational utilities. They do not pr
 using NumPy/CuPy/Torch recurrence for `error`, `constant`, `linear`, and polynomial
 `continue` modes.
 
-Current device selection has an exception: a supplied Torch tensor takes priority
-over `device`. Torch CPU inputs can leave both fitted knots and transformed features
-on CPU even with explicit `device="torch"` or `device="cuda"`. With NumPy inputs, an
-unavailable explicit accelerator can instead raise. Inspect each array in `knots_`
-and the returned basis, not just `model.device`: Torch `.device` and `.is_cuda`
-show placement, CuPy `.device` identifies the GPU, and NumPy arrays are on CPU.
-If CUDA execution is required, reject CPU outputs before using them. For a
-predictable CPU path, use NumPy inputs with `device="cpu"`. See the
-[device guide](../../guides/device-and-memory.md) for further placement checks.
+`SplineTransformer` honors explicit `device="torch"` (Torch CUDA),
+`device="cuda"` (CuPy CUDA), and `device="cpu"` (NumPy CPU) even for Torch
+CPU input, raising when a requested accelerator is unavailable rather than
+silently running on CPU. With `device="auto"` and an automatic global device
+policy, native Torch and CuPy inputs preserve their backend and device
+placement, and `transform()` stays on the fitted backend and device. Inspect
+each array in `knots_` and the returned basis when verifying placement: Torch
+`.device` and `.is_cuda` show tensor placement, CuPy `.device` identifies the
+GPU, and NumPy arrays are on CPU. For a predictable CPU path, use NumPy inputs
+with `device="cpu"`. See the [device guide](../../guides/device-and-memory.md)
+for further placement checks.
 
 Backend choice does not itself establish numerical accuracy or speed on your workload; validate the basis and boundary behavior required by your analysis.
 
@@ -247,9 +249,8 @@ verified natural-spline construction and check analytic boundary derivatives.
 
 `SplineTransformer` takes a nonempty finite real `(n,p)` design and calculates
 float64 basis values. A vector at fit time means one feature. At transformation,
-a vector means many points for a single feature or one multivariate point;
-for Torch, the latter currently raises `TypeError`, so always pass an explicit
-`(q,p)` matrix, including `(1,p)` for one point. Outputs have shape
+a vector means many points for a single feature or one multivariate point
+(equivalent to `(1,p)`) across NumPy, CuPy, and Torch. Outputs have shape
 `(q,n_features_out_)`. Preserve feature order and use the fitted knots. For one
 feature, custom knots may also be a length-`n_knots` vector.
 
@@ -336,7 +337,7 @@ transformation step.
 | `knots` | `'uniform'` | Knot placement: `'uniform'`, `'quantile'`, or an array of shape `(n_knots, n_features)` |
 | `include_bias` | `True` | If `True`, include all basis functions (including the redundant one from partition-of-unity) |
 | `extrapolation` | `'constant'` | `'error'`, `'constant'` (clamp), `'linear'` (boundary tangent), or `'continue'` (continue the boundary polynomial piece) |
-| `device` | `'auto'` | Requested device; Torch tensor input can override it, as described above. |
+| `device` | `'auto'` | Requested device: `'cpu'` (NumPy), `'cuda'` (CuPy CUDA), `'torch'` (Torch CUDA), or `'auto'`; explicit accelerators raise if unavailable, while `'auto'` preserves native Torch/CuPy tensor placement when the global device policy is also `'auto'`. |
 | `n_jobs` | `None` | Shared estimator option; does not parallelize basis construction. |
 
 ## Advanced: construct basis matrices directly
@@ -467,7 +468,7 @@ Other low-level functions follow the same backend-array and matching-`xp` conven
 | Method | Description |
 |---|---|
 | `fit(X, y=None, sample_weight=None)` | Learn knot positions from training data. Returns `self`. `y` and `sample_weight` are unused; weights do not change quantile knots. |
-| `transform(X)` | Return `(n_query,n_features_out_)` basis features on the resolved backend. Check actual placement under the device exception above. |
+| `transform(X)` | Return `(n_query,n_features_out_)` basis features on the fitted backend and device. |
 | `fit_transform(X, y=None, sample_weight=None)` | Fit and transform in one step, with the same unused arguments. |
 | `predict(X)` | Alias for `transform(X)`; no response is predicted. |
 | `get_feature_names_out(input_features=None)` | Return a list of `n_features_out_` strings. Optional input names must match `n_features_in_`. |

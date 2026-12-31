@@ -2,7 +2,7 @@
 # 核密度估计与局部核回归
 
 > 语言: 中文  
-> 最后更新: 2026-10-22
+> 最后更新: 2026-12-30
 > 页面定位: 核密度估计与局部核回归教程  
 > 切换: [English](../../../en/models/nonparametric/nonparametric.md)
 
@@ -280,15 +280,12 @@ $z_{1-\alpha/2}$ 是标准正态分位数。两种区间都逐点构造；正态
 
 ### 当前 Torch 限制
 
-Torch KDE 与核回归支持拟合权重 `weights` 和单个多元查询的一维向量。KDE bootstrap
-支持 Torch CPU 与 Torch CUDA，在相应设备上完成原生重采样和重拟合，
+Torch KDE 与核回归支持拟合权重 `weights`、单个多元查询的一维向量，以及配合
+`kernel_metric="diagonal"` 使用标量或向量形式的 `bandwidth_per_feature`。
+KDE bootstrap 支持 Torch CPU 与 Torch CUDA，在相应设备上完成原生重采样和重拟合，
 结果数组返回为 NumPy。CuPy 也使用原生 bootstrap 路径。
 种子、选择器重拟合及可选的 `workspace_bytes` 预算见
 [原生 bootstrap 指南](../../guides/native-kde-bootstrap.md)。
-
-Torch 核回归仍不支持标量或向量形式的 `bandwidth_per_feature`。
-需要该参数时，请使用 CPU 数组与 `backend="numpy"`；省略权重或用标量因子
-替换绝对宽度会改变分析含义。
 
 ## 带宽、核与调参边界
 
@@ -357,22 +354,19 @@ Scott 或 Silverman 规则时，仅改变计量单位就可能显著改变 KDE �
 
 ## 可选 GPU 路径与外部对照
 
-KDE 会执行显式加速器请求：`device="cuda"` 要求 CuPy CUDA，并配合
-`backend="auto"` 或 `"cupy"`；`device="torch"` 要求 Torch CUDA，并配合
-`backend="auto"` 或 `"torch"`。加速器不可用或后端冲突时会报错，不会转为 CPU
-运行。`device="cpu"` 允许 NumPy 或 Torch，不允许 CuPy。
-`backend="torch", device="auto"` 保留原生张量的设备；主机输入默认使用 Torch CPU，
-除非显式全局设备设置要求加速器。`backend="auto"` 按估计器/全局设备策略选择库，
-而不是根据输入类型选择。区间函数提供 `backend`，没有单独的 `device` 参数。
+KDE 与 `KernelRegression` 均严格执行显式加速器请求：`device="cuda"` 要求 CuPy CUDA，
+并配合 `backend="auto"` 或 `"cupy"`；`device="torch"` 要求 Torch CUDA，并配合
+`backend="auto"` 或 `"torch"`。即使面对 CPU 输入，加速器不可用或后端冲突（例如显式
+GPU 设备搭配 `backend="numpy"`）都会报错，不会转为 CPU 运行。`device="cpu"` 允许
+NumPy 或 Torch，不允许 CuPy。`backend="torch", device="auto"` 保留原生张量的设备；
+主机输入默认使用 Torch CPU，除非显式全局设备设置要求加速器。`backend="auto"` 按估计器
+或全局设备策略选择库，而不是根据输入类型选择。区间函数提供 `backend`，没有单独的
+`device` 参数。
 
-核回归仍存在显式设备请求的例外：CPU 输入即使搭配 `device="torch"` 或
-`"cuda"` 也可能留在 Torch CPU，`backend="numpy"` 也可能覆盖这些请求。
-必须使用 GPU 时，应检查 `samples_` 和预测数组的位置。Torch 的 `.device`/`.is_cuda`
-及 CuPy 的 `.device` 可用于检查，单独的 `backend_` 不足以证明设备位置。
-详见[设备说明](../../guides/device-and-memory.md)。
-
-
-因此，仅让设备与后端字符串一致仍不够。应同时检查 `samples_` 与密度/预测数组：Torch 的 `.device`、`.is_cuda` 显示张量位置，CuPy 的 `.device` 显示 GPU，NumPy 数组位于 CPU。不能根据 `model.device` 或 `backend_` 认定 CUDA 执行。明确选择 CPU 时，请用 NumPy 输入并设置 `device="cpu", backend="numpy"`。如果必须在 CUDA 上执行，请在使用结果前拒绝 CPU 输出。更多设备检查见[设备与内存](../../guides/device-and-memory.md)。
+核对设备位置时应同时检查 `samples_` 与密度/预测数组：Torch 的 `.device`、`.is_cuda`
+显示张量位置，CuPy 的 `.device` 显示 GPU，NumPy 数组位于 CPU。不能仅凭 `model.device`
+或 `backend_` 认定 CUDA 执行。明确选择 CPU 时，请用 NumPy 输入并设置
+`device="cpu", backend="numpy"`。更多设备检查见[设备与内存](../../guides/device-and-memory.md)。
 
 先运行[CPU 示例一：拟合与评价密度](#density-cpu-workflow)中的所有步骤。下面复用该节的 `kde.samples_`、`grid` 和 `fit_kde`，只改变数组后端，不重新生成数据。它需要可工作的 CuPy/CUDA，不能在仅 CPU 安装上运行；显式指定但缺失的后端不会静默替换为 NumPy。
 

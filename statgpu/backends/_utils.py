@@ -143,6 +143,15 @@ def _to_float_scalar(x: Any) -> float:
     return float(x)
 
 
+def _is_pandas_object(value: Any) -> bool:
+    """Return True if *value* (or any class in its MRO) belongs to pandas."""
+    for cls in type(value).__mro__:
+        mod = getattr(cls, "__module__", None)
+        if isinstance(mod, str) and (mod == "pandas" or mod.startswith("pandas.")):
+            return True
+    return False
+
+
 def _is_complex_array(value: Any) -> bool:
     """Return whether an array-like value has a complex dtype without casting."""
     is_complex = getattr(value, "is_complex", None)
@@ -151,7 +160,37 @@ def _is_complex_array(value: Any) -> bool:
     dtype = getattr(value, "dtype", None)
     if getattr(dtype, "kind", None) == "c":
         return True
-    return bool(np.iscomplexobj(value))
+    dtypes = getattr(value, "dtypes", None)
+    if dtypes is not None:
+        try:
+            for col_dtype in dtypes:
+                if getattr(col_dtype, "kind", None) == "c":
+                    return True
+        except TypeError:
+            if getattr(dtypes, "kind", None) == "c":
+                return True
+    if _cupy_dev(value) is not None or _torch_dev(value) is not None:
+        return False
+    if _is_pandas_object(value) and hasattr(value, "to_numpy"):
+        try:
+            arr = value.to_numpy()
+        except Exception:
+            arr = None
+        if arr is not None:
+            if arr.dtype.kind == "c":
+                return True
+            if arr.dtype.kind == "O":
+                return any(
+                    isinstance(v, (complex, np.complexfloating)) for v in arr.flat
+                )
+            return False
+    if np.iscomplexobj(value):
+        return True
+    if isinstance(value, np.ndarray) and value.dtype.kind == "O":
+        return any(
+            isinstance(v, (complex, np.complexfloating)) for v in value.flat
+        )
+    return False
 
 
 def _require_real_array(value: Any, name: str) -> None:

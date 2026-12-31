@@ -1,7 +1,7 @@
 # 生存分析与平滑方法 API 参考
 
 > 语言：中文  
-> 最后更新：2026-10-22<br>
+> 最后更新：2026-12-30<br>
 > 切换：[English](../../en/reference/survival-smoothing-api.md)
 
 本页用于在阅读 [CoxPH](../models/coxph.md)、[GAM](../models/nonparametric/semiparametric.md) 或[非参数方法](../models/nonparametric/nonparametric.md)示例后查找具体调用。签名列出公开参数与默认值；`*` 后的参数须按名称传入。形状记号：`n` 为训练行数，`p` 为特征数，`q` 为查询行数，`r` 为目标列数。预测等方法需要先成功拟合。通用[参数管理](estimator-api.md#parameter-management)和[推断辅助方法](estimator-api.md#inference-helpers)另有说明；通用重采样工具不会自动提供适合生存模型的推断或 GAM 置信带。
@@ -207,8 +207,7 @@ GAM.summary()
 
 
 - `fit`：有限数值 `(n,p)` 或单特征 `(n,)` 的 `X`；每行一个有限响应，单列 `y` 会展平。`y=None` 不代表可省略目标拟合。返回自身。当前只使用 `X` 和 `y`；额外 `fit_params`（包括 `sample_weight`）会被忽略，不能启用加权拟合，请勿传入。
-- `predict`：接受 `(q,p)`，或按拟合特征数解释的向量；即使 GPU 拟合也返回 NumPy `(q,)`。复用节点、边界和中心化，不提供可靠外推。
-- 多特征 Torch GAM 预测请显式使用 `(q,p)`，单个点为 `(1,p)`；当前一维向量的形状检查会抛出 `TypeError`。
+- `predict`：接受 `(q,p)`，或按拟合特征数解释的向量（在 NumPy、CuPy 与 Torch 上均支持长度为 `p` 的单条多元查询向量）；即使 GPU 拟合也返回 NumPy `(q,)`。复用节点、边界和中心化，不提供可靠外推。
 - `summary`：打印并返回字典，含 `n_features`、`n_splines_per_feature`、`spline_degree`、`penalty_order`、`smoothing_parameter`、`effective_df`、`intercept`，仅自动选择时另有 `gcv_score`。
 - 拟合属性：后端 `coef_`，长度为 `1+sum(n_basis_j)`；逐特征后端节点数组 `knots_`；标量 `intercept_`、`edf_`、`lam_`；自动选择时 `gcv_score_` 为浮点数，固定 lambda 时为 `None`；`n_features_` 为整数。系数对应中心化的基函数，不是原始特征斜率。
 - 较大的有限 lambda 会使随矩阵迹缩放的稳定项收缩本不应受罚的截距及其他惩罚零空间方向。请检查训练均值是否保持，并验证原目标；有限 GCV 或预测不足以证明正确。详见[大 lambda 限制](../models/nonparametric/semiparametric.md#large-smoothing-penalties-and-the-intercept)。
@@ -297,19 +296,15 @@ kde_pdf(samples, points, *, bandwidth='scott', weights=None, kernel='gaussian', 
 和查询；KDE 换回原始单位时还需要密度的雅可比修正。具体变换、反例、不同带宽
 路径的边界以及验证限制见[坐标尺度过小](../models/nonparametric/nonparametric.md#坐标尺度过小)。
 
-KDE 会执行显式加速器请求：`device="cuda"` 要求 CuPy CUDA，并配合
-`backend="auto"` 或 `"cupy"`；`device="torch"` 要求 Torch CUDA，并配合
-`backend="auto"` 或 `"torch"`。加速器不可用或后端冲突时会报错，不会转为 CPU
-运行。`device="cpu"` 允许 NumPy 或 Torch，不允许 CuPy。
+KDE 与 `KernelRegression` 均严格执行显式加速器请求：`device="cuda"` 要求 CuPy CUDA，
+并配合 `backend="auto"` 或 `"cupy"`；`device="torch"` 要求 Torch CUDA，并配合
+`backend="auto"` 或 `"torch"`。即使面对 CPU 输入，加速器不可用或后端冲突都会报错，
+不会转为 CPU 运行。`device="cpu"` 允许 NumPy 或 Torch，不允许 CuPy。
 `backend="torch", device="auto"` 保留原生张量的设备；主机输入默认使用 Torch CPU，
-除非显式全局设备设置要求加速器。`backend="auto"` 按估计器/全局设备策略选择库，
-而不是根据输入类型选择。区间函数提供 `backend`，没有单独的 `device` 参数。
-
-核回归仍存在显式设备请求的例外：CPU 输入即使搭配 `device="torch"` 或
-`"cuda"` 也可能留在 Torch CPU，`backend="numpy"` 也可能覆盖这些请求。
-必须使用 GPU 时，应检查 `samples_` 和预测数组的位置。Torch 的 `.device`/`.is_cuda`
-及 CuPy 的 `.device` 可用于检查，单独的 `backend_` 不足以证明设备位置。
-详见[设备说明](../guides/device-and-memory.md)。
+除非显式全局设备设置要求加速器。`backend="auto"` 按估计器或全局设备策略选择库，
+而不是根据输入类型选择。核对设备位置时应检查 `samples_` 和预测数组的 Torch
+`.device`/`.is_cuda` 或 CuPy `.device`，单独的 `backend_` 不足以证明设备位置。
+区间函数提供 `backend`，没有单独的 `device` 参数。详见[设备说明](../guides/device-and-memory.md)。
 
 
 拟合属性：`samples_` `(n,p)`、归一化 `weights_` `(n,)`、标量 `bandwidth_factor_`、`bandwidth_info_`（选择结果；数值带宽时为 `None`）、`covariance_` 和 `inv_covariance_` `(p,p)`、标量 `norm_const_` 和 `inv_norm_const_`、`kernel_`、`backend_`、`n_samples_`、`n_features_`。`to_numpy_metadata()` 返回含 `bandwidth_factor`、`bandwidth_selection`、`n_samples`、`n_features`、`backend`、`kernel`、`covariance`、`inv_covariance`、`weights` 的字典，数组为主机 NumPy 数组。
@@ -440,8 +435,7 @@ Torch 支持显式拟合权重 `weights`，也支持用长度为 `p` 的一维�
 不会删减样本或重复次数。该选项不限制 NumPy bootstrap 或正态区间。
 
 选择器重拟合、加权重采样、RNG 状态消耗及内存细节见[原生 KDE bootstrap](../guides/native-kde-bootstrap.md)。
-Torch 核回归仍不支持 `bandwidth_per_feature`；需要这些绝对宽度时应使用 CPU 数组
-与 `backend="numpy"`，而不是用统计含义不同的标量因子替换。
+Torch 核回归同样支持配合 `kernel_metric="diagonal"` 使用标量或向量形式的 `bandwidth_per_feature`。
 
 ## 底层带宽选择接口
 

@@ -1,7 +1,7 @@
 # When should I use a GPU?
 
 > Language: English\
-> Last updated: 2026-12-26\
+> Last updated: 2026-12-30\
 > This page: understand the workload, choose a device, then try a small example\
 > Switch: [Chinese](../../cn/guides/when-to-use-gpu.md)
 
@@ -156,7 +156,7 @@ print(torch_predictions.device)
 
 - `device="auto"` is a selection policy, not a speed guarantee. Under shared estimator handling it consults the global setting; after `set_device("torch")`, an automatic estimator can still require Torch CUDA. Some models have workload-specific automatic choices. Use [device selection](device-and-memory.md#global-settings-and-estimator-settings) for the details.
 - A function's `backend="torch"` is not the same contract as an estimator's `device="torch"`; some functions support Torch CPU.
-- Kernel regression, splines, and kernel-feature fitted array boundaries have [placement exceptions and array checks](device-and-memory.md#current-smoothing-and-spline-exceptions). Do not assume a GPU setting makes every method run on or store fitted arrays on a GPU.
+- Kernel smoothing, splines, and kernel-feature fitted array boundaries have [placement rules and array checks](device-and-memory.md#current-smoothing-and-spline-exceptions). Do not assume a GPU setting makes every method store all fitted or interval arrays on a GPU.
 - Backend support can differ for fitting, prediction, cross-validation, and inference. Check the [method inventory](implemented-methods.md) and the relevant model page.
 
 <a id="measure-your-own-workload"></a>

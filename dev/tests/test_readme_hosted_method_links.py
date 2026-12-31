@@ -78,24 +78,30 @@ def test_device_limitations_live_in_guides_not_readme_feature_section():
         if language == 'en':
             assert 'follows the explicit accelerator rules' in kde
             assert 'returns NumPy result arrays after device computation' in kde
-            assert 'can fit NumPy or Torch CPU input on Torch CPU' in regression
-            assert 'overrides either GPU request' in regression
-            assert 'both fitted knots and transformed features on CPU' in spline
+            assert 'follows the same explicit accelerator rules' in regression
+            assert 'ValueError' in regression
+            assert 'enforces explicit `device="torch"`' in spline
+            assert 'stays on the fitted backend and device' in spline
             assert 'reject unavailable explicit accelerators' in features
             assert 'place fit/transform inputs on the selected backend' in features
             assert 'decompositions do not silently retry on CPU' in features
             assert 'public fitted NumPy arrays remain reporting/storage boundaries' in features
+            assert 'can fit NumPy or Torch CPU input on Torch CPU' not in regression
+            assert 'both fitted knots and transformed features on CPU' not in spline
             assert 'can still produce Torch CPU features' not in features
         else:
             assert '执行上述显式加速器规则' in kde
             assert '在设备计算后返回 NumPy 结果数组' in kde
-            assert '仍可能在 Torch CPU 上拟合' in regression
-            assert '会覆盖这两种 GPU 请求' in regression
-            assert '拟合节点与变换特征仍可能留在 CPU 上' in spline
+            assert '执行与 `KernelDensityEstimator` 相同的显式加速器规则' in regression
+            assert 'ValueError' in regression
+            assert '严格执行显式 `device="torch"`' in spline
+            assert '始终停留在已拟合后端与设备上' in spline
             assert '拒绝不可用的显式加速器' in features
             assert '将拟合／变换输入放到所选后端' in features
             assert '数值分解不静默转到 CPU 重试' in features
             assert '公开 NumPy 拟合数组仍是报告／存储边界' in features
+            assert '仍可能在 Torch CPU 上拟合' not in regression
+            assert '拟合节点与变换特征仍可能留在 CPU 上' not in spline
             assert '仍可能得到 Torch CPU 特征' not in features
 
 
