@@ -61,7 +61,7 @@ print(predictions)
 请同时区分严格设备请求与主机报告边界：
 
 - `KernelDensityEstimator`（含 `KDE`）执行上述显式加速器规则；`backend="torch", device="cpu"` 仍可使用 Torch CPU。原生 bootstrap 在设备计算后返回 NumPy 结果数组，见[原生 KDE bootstrap](native-kde-bootstrap.md)。
-- `KernelRegression`（含 `KernelRegressionRegressor`）执行与 `KernelDensityEstimator` 相同的显式加速器规则：`device="cuda"` 要求 CuPy CUDA 且配合 `backend="auto"` 或 `"cupy"`，`device="torch"` 要求 Torch CUDA 且配合 `backend="auto"` 或 `"torch"`，冲突组合（如 `backend="numpy"` 搭配 `device="cuda"` 或 `"torch"`）抛出 `ValueError`，加速器不可用时直接报错而不会退回 CPU。`backend="torch", device="cpu"` 或 `backend="torch", device="auto"` 配合 CPU 输入仍可使用 Torch CPU。
+- `KernelRegression`（含 `KernelRegressionRegressor`）执行与 `KernelDensityEstimator` 相同的显式加速器规则：`device="cuda"` 要求 CuPy CUDA 且配合 `backend="auto"` 或 `"cupy"`，`device="torch"` 要求 Torch CUDA 且配合 `backend="auto"` 或 `"torch"`，冲突组合（如 `backend="numpy"` 搭配 `device="cuda"` 或 `"torch"`）抛出 `ValueError`，加速器不可用时直接报错而不会退回 CPU。`backend="torch", device="cpu"` 或 `backend="torch", device="auto"` 配合 CPU 输入仍可使用 Torch CPU（除非显式全局设备设置要求加速器）。
 - `SplineTransformer` 即使面对 Torch CPU 输入，也会严格执行显式 `device="torch"`（Torch CUDA）、`device="cuda"`（CuPy CUDA）与 `device="cpu"`（NumPy CPU），请求的加速器不可用时直接报错；在估计器与全局策略均为 `device="auto"` 时，原生 Torch 与 CuPy 输入保留各自后端与设备，且 `transform()` 始终停留在已拟合后端与设备上。
 - `KernelPCA` 与 `Nystroem` 拒绝不可用的显式加速器，并将拟合／变换输入放到所选后端。数值分解不静默转到 CPU 重试；公开 NumPy 拟合数组仍是报告／存储边界。
 

@@ -1,7 +1,7 @@
 # Survival and smoothing API reference
 
 > Language: English  
-> Last updated: 2026-10-22<br>
+> Last updated: 2026-12-30<br>
 > Switch: [Chinese](../../cn/reference/survival-smoothing-api.md)
 
 Use this page to look up a call after the [CoxPH](../models/coxph.md), [GAM](../models/nonparametric/semiparametric.md), or [nonparametric](../models/nonparametric/nonparametric.md) walkthrough. Signatures below include public arguments and defaults; `*` starts keyword-only arguments. Shape notation: `n` training rows, `p` features, `q` query rows, `r` response columns. Fitted methods require a successful fit. Generic [parameter management](estimator-api.md#parameter-management) and [inference helpers](estimator-api.md#inference-helpers) are documented separately. Generic resampling helpers do not automatically supply model-valid survival inference or GAM confidence bands. Floating-point model calculations on this page use float64 rather than preserving a float32 input dtype; backend-native numeric predictions still have the fitted array-library type.

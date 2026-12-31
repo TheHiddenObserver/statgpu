@@ -2,7 +2,7 @@
 # Kernel density estimation and local regression
 
 > Language: English  
-> Last updated: 2026-10-22
+> Last updated: 2026-12-30
 > This page: KDE and local kernel regression tutorial  
 > Switch: [Chinese](../../../cn/models/nonparametric/nonparametric.md)
 

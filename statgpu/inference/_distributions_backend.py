@@ -605,9 +605,11 @@ class TorchSpecialFunctions:
 
             # Fallback step inside strictly open (lo, hi):
             # 1) Geometric bisection via sqrt(lo) * sqrt(hi) (avoids lo*hi underflow)
-            # 2) Power-law tail step when lo==0 (a<1 concave lower tail) or hi==1 (b<1 upper tail)
+            # 2) Power-law tail step when lo==0 (a<1 concave lower tail) or hi==1 (b<1 upper tail),
+            #    guarded against x_mid so every fallback step contracts by at least 50%.
             # 3) Standard midpoint otherwise.
-            x_bisect = 0.5 * (lo + hi)
+            x_mid = 0.5 * (lo + hi)
+            x_bisect = x_mid
             near_zero = (lo > 0.0) & (hi > 100.0 * lo)
             x_geo_lo = t.sqrt(t.clamp(lo, min=0.0)) * t.sqrt(t.clamp(hi, min=0.0))
             use_geo_lo = near_zero & (x_geo_lo > lo) & (x_geo_lo < hi)
@@ -625,7 +627,13 @@ class TorchSpecialFunctions:
                 + (t.log(t.clamp(y_work, min=1e-300)) - t.log(t.maximum(val, fpmin_t))) / af
             )
             x_tail_lo = t.exp(t.clamp(log_x_tail, min=-700.0, max=0.0))
-            use_tail_lo = (lo == 0.0) & (diff > 0.0) & t.isfinite(x_tail_lo) & (x_tail_lo > lo) & (x_tail_lo < hi)
+            use_tail_lo = (
+                (lo == 0.0)
+                & (diff > 0.0)
+                & t.isfinite(x_tail_lo)
+                & (x_tail_lo > lo)
+                & (x_tail_lo < x_mid)
+            )
             x_bisect = t.where(use_tail_lo, x_tail_lo, x_bisect)
 
             log_1m_x_tail = (
@@ -641,13 +649,17 @@ class TorchSpecialFunctions:
                 (hi == 1.0)
                 & (diff < 0.0)
                 & t.isfinite(x_tail_hi)
-                & (x_tail_hi > lo)
+                & (x_tail_hi > x_mid)
                 & (x_tail_hi < hi)
             )
             x_bisect = t.where(use_tail_hi, x_tail_hi, x_bisect)
 
             use_newton = t.isfinite(x_newton) & (x_newton > lo) & (x_newton < hi)
             x_next = t.where(use_newton, x_newton, x_bisect)
+            stalled = ~((x_next > lo) & (x_next < hi))
+            converged = converged | stalled
+            if bool(t.all(converged)):
+                break
             x = t.where(converged, x, x_next)
 
         out = t.where(yt <= 0.0, zero_t, x)
@@ -1327,12 +1339,11 @@ class UniformDistributionBase:
         scale_f = float(scale)
         x_f = sf.as_float64(x)
         if not (scale_f > 0.0):
-            nan_f = sf.as_float64(float("nan"))
-            return sf.where(x_f * 0 + 1, nan_f, nan_f)
+            return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         z = (x_f - float(loc)) / scale_f
         in_support = (z >= 0.0) & (z <= 1.0)
-        out = sf.where(in_support, sf.as_float64(1.0 / scale_f), sf.as_float64(0.0))
-        return sf.where(z != z, sf.as_float64(float("nan")), out)
+        out = sf.where(in_support, 1.0 / scale_f, 0.0)
+        return sf.where(z != z, float("nan"), out)
 
     def rvs(self, *, size=None, loc=0.0, scale=1.0, dtype=None):
         return _rvs_uniform(self._sf, size=size, loc=loc, scale=scale, dtype=dtype)

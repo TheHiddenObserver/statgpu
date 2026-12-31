@@ -1,7 +1,7 @@
 # When should I use a GPU?
 
 > Language: English\
-> Last updated: 2026-12-26\
+> Last updated: 2026-12-30\
 > This page: understand the workload, choose a device, then try a small example\
 > Switch: [Chinese](../../cn/guides/when-to-use-gpu.md)
 

@@ -1,7 +1,7 @@
 # 生存分析与平滑方法 API 参考
 
 > 语言：中文  
-> 最后更新：2026-10-22<br>
+> 最后更新：2026-12-30<br>
 > 切换：[English](../../en/reference/survival-smoothing-api.md)
 
 本页用于在阅读 [CoxPH](../models/coxph.md)、[GAM](../models/nonparametric/semiparametric.md) 或[非参数方法](../models/nonparametric/nonparametric.md)示例后查找具体调用。签名列出公开参数与默认值；`*` 后的参数须按名称传入。形状记号：`n` 为训练行数，`p` 为特征数，`q` 为查询行数，`r` 为目标列数。预测等方法需要先成功拟合。通用[参数管理](estimator-api.md#parameter-management)和[推断辅助方法](estimator-api.md#inference-helpers)另有说明；通用重采样工具不会自动提供适合生存模型的推断或 GAM 置信带。

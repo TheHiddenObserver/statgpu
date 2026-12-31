@@ -1,7 +1,7 @@
 # GAM（广义可加模型）
 
 > 语言: 中文  
-> 最后更新: 2026-10-09
+> 最后更新: 2026-12-30
 > 页面定位: 模型文档  
 > 切换: [English](../../../en/models/nonparametric/semiparametric.md)
 

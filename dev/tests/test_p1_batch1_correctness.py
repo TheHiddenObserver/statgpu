@@ -293,7 +293,7 @@ def test_issue201_direct_fallback_lentz_and_newton_edges():
 
 @pytest.mark.parametrize("use_lut", [True, False])
 def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
-    """Ensure tiny-shape lower/upper tail quantiles stay strictly bracketed and accurate."""
+    """Ensure tiny-shape and ordinary tail quantiles stay strictly bracketed and accurate."""
     torch = pytest.importorskip("torch")
     sf = TorchSpecialFunctions(device="cpu", use_lut=use_lut)
 
@@ -309,6 +309,16 @@ def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
         stats.beta.ppf(0.99, 1.0, 0.05),
         rtol=1e-9, atol=0.0,
     )
+    # Non-trivial small-b upper-tail tests checking 1 - x directly and strict interiority
+    for q_val, b_val in [(0.5, 0.05), (0.99, 0.2)]:
+        got = float(beta_dist.ppf(q_val, a=1.0, b=b_val))
+        ref = float(stats.beta.ppf(q_val, 1.0, b_val))
+        # Near x=1, 1.0 - x is bounded below by float64 ULP around 1.0 (~1.1e-16).
+        assert_allclose(1.0 - got, 1.0 - ref, rtol=1e-8, atol=1e-15)
+    got_interior = float(beta_dist.ppf(0.9, a=1.0, b=0.05))
+    assert got_interior < 1.0
+    assert_allclose(got_interior, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
+
     assert_allclose(
         beta_dist.ppf(1e-8, a=0.2, b=3.5).numpy(),
         stats.beta.ppf(1e-8, 0.2, 3.5),
@@ -320,11 +330,59 @@ def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
         stats.t.ppf(0.01, 0.1),
         rtol=1e-8, atol=0.0,
     )
+    # Ordinary large-df Student-t and F tail quantiles must converge tightly
+    from scipy import special as sc_special
+    for df in (30.0, 50.0, 100.0, 1000.0):
+        got_t = t_dist.ppf(0.9995, df=df).numpy()
+        z_ref = sc_special.betaincinv(0.5 * df, 0.5, 2.0 * (1.0 - 0.9995))
+        t_exact = np.sqrt(df * (1.0 - z_ref) / z_ref)
+        assert_allclose(got_t, t_exact, rtol=1e-11, atol=1e-12)
+        assert_allclose(got_t, stats.t.ppf(0.9995, df), rtol=1e-8, atol=1e-11)
+    f_dist = get_distribution("f", backend="torch", device="cpu", use_lut=use_lut)
+    for dfn, dfd, q_val in [
+        (1.0, 50.0, 0.999),
+        (1.0, 100.0, 0.999),
+        (2.0, 100.0, 0.999),
+        (100.0, 1.0, 0.001),
+    ]:
+        assert_allclose(
+            f_dist.ppf(q_val, dfn=dfn, dfd=dfd).numpy(),
+            stats.f.ppf(q_val, dfn, dfd),
+            rtol=1e-9, atol=1e-11,
+        )
     assert_allclose(
         sf.betaincinv(0.05, 0.5, torch.tensor([1e-8], dtype=torch.float64)).numpy(),
         stats.beta.ppf([1e-8], 0.05, 0.5),
         rtol=1e-8, atol=0.0,
     )
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("use_lut", [True, False])
+def test_issue201_torch_cuda_ordinary_and_small_shape_tails(use_lut):
+    torch = _require_torch_gpu()
+    from scipy import special as sc_special
+    beta_dist = get_distribution("beta", backend="torch", device="cuda", use_lut=use_lut)
+    t_dist = get_distribution("t", backend="torch", device="cuda", use_lut=use_lut)
+    f_dist = get_distribution("f", backend="torch", device="cuda", use_lut=use_lut)
+
+    q_half = torch.tensor([0.5], dtype=torch.float64, device="cuda")
+    got_half = float(beta_dist.ppf(q_half, a=1.0, b=0.05).detach().cpu().item())
+    assert_allclose(1.0 - got_half, 1.0 - float(stats.beta.ppf(0.5, 1.0, 0.05)), rtol=1e-8, atol=1e-15)
+    got_09 = float(beta_dist.ppf(torch.tensor([0.9], dtype=torch.float64, device="cuda"), a=1.0, b=0.05).detach().cpu().item())
+    assert got_09 < 1.0
+
+    for df in (30.0, 100.0, 1000.0):
+        out_t = t_dist.ppf(torch.tensor([0.9995], dtype=torch.float64, device="cuda"), df=df)
+        assert out_t.is_cuda and out_t.dtype == torch.float64
+        z_ref = sc_special.betaincinv(0.5 * df, 0.5, 2.0 * (1.0 - 0.9995))
+        t_exact = np.sqrt(df * (1.0 - z_ref) / z_ref)
+        assert_allclose(out_t.detach().cpu().numpy(), [t_exact], rtol=1e-11, atol=1e-12)
+        assert_allclose(out_t.detach().cpu().numpy(), [stats.t.ppf(0.9995, df)], rtol=1e-8, atol=1e-11)
+    for dfn, dfd, q_val in [(1.0, 50.0, 0.999), (1.0, 100.0, 0.999), (2.0, 100.0, 0.999), (100.0, 1.0, 0.001)]:
+        out_f = f_dist.ppf(torch.tensor([q_val], dtype=torch.float64, device="cuda"), dfn=dfn, dfd=dfd)
+        assert out_f.is_cuda and out_f.dtype == torch.float64
+        assert_allclose(out_f.detach().cpu().numpy(), [stats.f.ppf(q_val, dfn, dfd)], rtol=1e-9, atol=1e-11)
 
 
 @pytest.mark.gpu
@@ -639,7 +697,8 @@ def test_issue214_valid_labels_preserve_permutation_multiset_and_group_membershi
 def test_issue214_reject_2d_and_scalar_labels_and_accept_literal_strings():
     x = np.arange(1.0, 5.0)
     labels_2d = np.array([[0, 0], [1, 1]])
-    for bad in (labels_2d, 0, np.array(0)):
+    labels_4x2 = np.zeros((4, 2), dtype=int)
+    for bad in (labels_2d, labels_4x2, 0, np.array(0)):
         with pytest.raises(ValueError, match="same length"):
             bootstrap_statistic(
                 np.mean, x, strategy="stratified", strata=bad, n_resamples=5, backend="numpy",
@@ -741,17 +800,54 @@ def test_issue223_gam_predict_accepts_1d_multivariate_torch_vector(monkeypatch):
 
 def test_issue231_pandas_inputs_supported_across_smoothing_and_splines():
     pd = pytest.importorskip("pandas")
+    from statgpu.backends._utils import _is_pandas_object
+
+    class _SubFrame(pd.DataFrame):
+        pass
+
+    class _FakePandas3:
+        __module__ = "pandas"
+
+    class _FakeNonPandas:
+        __module__ = "pandas_like"
+
+    assert _is_pandas_object(_FakePandas3())
+    assert not _is_pandas_object(_FakeNonPandas())
+
     X_np = np.array([[-1.0, 0.0], [0.0, 2.0], [1.0, -1.0], [2.0, 1.0], [0.5, 0.5]])
     y_np = np.arange(5.0)
     df = pd.DataFrame(X_np, columns=["a", "b"])
+    df_rev = df.iloc[::-1]
+    df_sub = _SubFrame(X_np, columns=["a", "b"])
+    idx = pd.Index(X_np[:, 0], name="x0")
     s = pd.Series(y_np, name="y")
 
     kde = KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(df)
     assert_allclose(kde.pdf(df.iloc[:2]), KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np).pdf(X_np[:2]))
+    assert_allclose(
+        KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(df_rev).pdf(df_rev.iloc[:2]),
+        KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np[::-1]).pdf(X_np[::-1][:2]),
+    )
+    assert_allclose(
+        KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(idx).pdf(idx[:2]),
+        KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np[:, 0]).pdf(X_np[:2, 0]),
+    )
     kr = KernelRegression(bandwidth=0.6, backend="numpy", device="cpu").fit(df, s)
     assert_allclose(kr.predict(df.iloc[:2]), KernelRegression(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np, y_np).predict(X_np[:2]))
     sp = SplineTransformer(n_knots=4, device="cpu").fit(df)
     assert_allclose(sp.transform(df.iloc[:2]), SplineTransformer(n_knots=4, device="cpu").fit(X_np).transform(X_np[:2]))
+
+    # Mixed-dtype complex DataFrames (complex128 + nullable Float64, and object complex) must fail closed
+    df_complex_mixed = pd.DataFrame(
+        {"a": np.array([1.0 + 2.0j, 3.0 + 0.0j, 4.0 + 1.0j]), "b": pd.Series([1.0, 2.0, 3.0], dtype="Float64")}
+    )
+    df_complex_obj = pd.DataFrame(
+        {"a": pd.Series([1.0 + 2.0j, 2.0, 3.0], dtype=object), "b": [1.0, 2.0, 3.0]}
+    )
+    for bad_df in (df_complex_mixed, df_complex_obj):
+        with pytest.raises(ValueError, match="must be real-valued"):
+            KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(bad_df)
+
     try:
         import torch
     except ImportError:
@@ -759,13 +855,69 @@ def test_issue231_pandas_inputs_supported_across_smoothing_and_splines():
     kde_t = KernelDensityEstimator(bandwidth=0.6, backend="torch", device="cpu").fit(df)
     assert isinstance(kde_t.samples_, torch.Tensor)
     assert_allclose(kde_t.pdf(df.iloc[:2]).numpy(), kde.pdf(df.iloc[:2]), rtol=1e-10, atol=1e-10)
+    kde_t_rev = KernelDensityEstimator(bandwidth=0.6, backend="torch", device="cpu").fit(df_rev)
+    assert_allclose(kde_t_rev.pdf(df_rev.iloc[:2]).numpy(), kde.pdf(df_rev.iloc[:2]), rtol=1e-10, atol=1e-10)
+    kde_t_sub = KernelDensityEstimator(bandwidth=0.6, backend="torch", device="cpu").fit(df_sub)
+    assert_allclose(kde_t_sub.pdf(df_sub.iloc[:2]).numpy(), kde.pdf(df.iloc[:2]), rtol=1e-10, atol=1e-10)
+    kde_t_idx = KernelDensityEstimator(bandwidth=0.6, backend="torch", device="cpu").fit(idx)
+    assert_allclose(
+        kde_t_idx.pdf(idx[:2]).numpy(),
+        KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np[:, 0]).pdf(X_np[:2, 0]),
+        rtol=1e-10, atol=1e-10,
+    )
     kr_t = KernelRegression(bandwidth=0.6, backend="torch", device="cpu").fit(df, s)
     assert isinstance(kr_t.samples_, torch.Tensor)
     assert_allclose(kr_t.predict(df.iloc[:2]).numpy(), kr.predict(df.iloc[:2]), rtol=1e-10, atol=1e-10)
+    for bad_df in (df_complex_mixed, df_complex_obj):
+        with pytest.raises(ValueError, match="must be real-valued"):
+            KernelDensityEstimator(bandwidth=0.6, backend="torch", device="cpu").fit(bad_df)
+
+
+def test_issue231_torch_requires_grad_and_neg_view_smoothing():
+    torch = pytest.importorskip("torch")
+    x_np = np.linspace(-1.5, 1.5, 8)
+    y_np = np.sin(x_np)
+    x_grad = torch.tensor(x_np, dtype=torch.float64, requires_grad=True)
+    y_grad = torch.tensor(y_np, dtype=torch.float64, requires_grad=True)
+    q_grad = torch.tensor([-0.5, 0.0, 0.5], dtype=torch.float64, requires_grad=True)
+
+    kde_ref = KernelDensityEstimator(bandwidth=0.5, kernel="gaussian", backend="numpy", device="cpu").fit(x_np)
+    kde_g = KernelDensityEstimator(bandwidth=0.5, kernel="gaussian", backend="torch", device="cpu").fit(x_grad)
+    assert not kde_g.samples_.requires_grad
+    assert_allclose(kde_g.pdf(q_grad).numpy(), kde_ref.pdf(q_grad.detach().numpy()), rtol=1e-10, atol=1e-10)
+    assert_allclose(kde_g.to_numpy_metadata()["weights"], kde_ref.to_numpy_metadata()["weights"], atol=1e-12)
+
+    kr_ref = KernelRegression(bandwidth=0.5, kernel="gaussian", backend="numpy", device="cpu").fit(x_np, y_np)
+    kr_g = KernelRegression(bandwidth=0.5, kernel="gaussian", backend="torch", device="cpu").fit(x_grad, y_grad)
+    assert_allclose(kr_g.predict(q_grad).numpy(), kr_ref.predict(q_grad.detach().numpy()), rtol=1e-10, atol=1e-10)
+    assert_allclose(kr_g.to_numpy_metadata()["target_mean"], kr_ref.to_numpy_metadata()["target_mean"], atol=1e-12)
+
+    x_neg = torch._neg_view(torch.tensor(x_np, dtype=torch.float64))
+    y_neg = torch._neg_view(torch.tensor(y_np, dtype=torch.float64))
+    kde_neg = KernelDensityEstimator(bandwidth=0.5, kernel="gaussian", backend="torch", device="cpu").fit(x_neg)
+    assert_allclose(
+        kde_neg.pdf(x_neg[:3]).numpy(),
+        KernelDensityEstimator(bandwidth=0.5, kernel="gaussian", backend="numpy", device="cpu").fit(-x_np).pdf(-x_np[:3]),
+        rtol=1e-10, atol=1e-10,
+    )
+    meta = kde_neg.to_numpy_metadata()
+    assert meta["n_samples"] == len(x_np)
+    kr_neg = KernelRegression(bandwidth=0.5, kernel="gaussian", backend="torch", device="cpu").fit(x_neg, y_neg)
+    assert_allclose(
+        kr_neg.predict(x_neg[:3]).numpy(),
+        KernelRegression(bandwidth=0.5, kernel="gaussian", backend="numpy", device="cpu").fit(-x_np, -y_np).predict(-x_np[:3]),
+        rtol=1e-10, atol=1e-10,
+    )
+    assert kr_neg.to_numpy_metadata()["n_samples"] == len(x_np)
 
 
 def test_issue231_auto_backend_from_device_strict_no_silent_fallback(monkeypatch):
     # Runs even without Torch installed; mocks CUDA availability when Torch exists
+    assert _kernel_common._auto_backend_from_device(Device.CPU) == "numpy"
+    with pytest.raises(ValueError, match="Unsupported device"):
+        _kernel_common._auto_backend_from_device("cuda:0")
+    with pytest.raises(ValueError, match="Unsupported device"):
+        _kernel_common._auto_backend_from_device("bogus")
     try:
         import cupy as cp
         monkeypatch.setattr(cp.cuda.runtime, "getDeviceCount", lambda: 0)
@@ -857,21 +1009,73 @@ def test_issue231_spline_transform_stays_on_fitted_backend_and_device(monkeypatc
 
 
 @pytest.mark.gpu
-def test_issue231_cross_backend_gpu_conversion_no_host_roundtrip():
-    """Verify reversed CuPy -> Torch CUDA and CUDA Torch bfloat16/neg -> CuPy conversions."""
+def test_issue231_cross_backend_gpu_conversion_no_host_roundtrip(monkeypatch):
+    """Verify reversed/uint16 CuPy -> Torch CUDA and lazy neg-view CUDA Torch -> CuPy without host copy."""
     cp = _require_cupy_gpu()
     torch = _require_torch_gpu()
+    from statgpu.backends import _utils as backend_utils
+
     X_np = np.linspace(-1.0, 1.0, 12).reshape(6, 2)
     X_cp_rev = cp.asarray(X_np)[::-1]
+    X_cp_u16 = cp.asarray(np.arange(1, 13, dtype=np.uint16).reshape(6, 2))
     t_ref = torch.empty((), dtype=torch.float64, device="cuda")
-    t_from_cp = _kernel_common._as_backend_float64(X_cp_rev, torch, ref_arr=t_ref)
+    t_neg_bf16 = torch._neg_view(torch.tensor(X_np, dtype=torch.bfloat16, device="cuda"))
+    expected_neg = t_neg_bf16.resolve_neg().double().cpu().numpy()
+
+    orig_c2t = backend_utils._cupy_to_torch_dlpack
+    orig_t2c = backend_utils._torch_to_cupy_dlpack
+    c2t_hits = []
+    t2c_hits = []
+
+    def spy_c2t(*args, **kwargs):
+        res = orig_c2t(*args, **kwargs)
+        c2t_hits.append(res is not None and res.is_cuda)
+        return res
+
+    def spy_t2c(*args, **kwargs):
+        res = orig_t2c(*args, **kwargs)
+        t2c_hits.append(res is not None)
+        return res
+
+    def _forbid_host(*args, **kwargs):
+        raise AssertionError("Unexpected host roundtrip during GPU-to-GPU conversion")
+
+    with monkeypatch.context() as m:
+        m.setattr(backend_utils, "_cupy_to_torch_dlpack", spy_c2t)
+        m.setattr(backend_utils, "_torch_to_cupy_dlpack", spy_t2c)
+        m.setattr(cp, "asnumpy", _forbid_host)
+        m.setattr(torch.Tensor, "cpu", _forbid_host)
+        m.setattr(torch.Tensor, "numpy", _forbid_host)
+
+        t_from_cp = _kernel_common._as_backend_float64(X_cp_rev, torch, ref_arr=t_ref)
+        t_from_u16 = _kernel_common._as_backend_float64(X_cp_u16, torch, ref_arr=t_ref)
+        cp_from_t = _kernel_common._as_backend_float64(t_neg_bf16, cp, ref_arr=None)
+
+    assert c2t_hits == [True, True]
+    assert t2c_hits == [True]
     assert isinstance(t_from_cp, torch.Tensor) and t_from_cp.is_cuda and t_from_cp.dtype == torch.float64
     assert_allclose(t_from_cp.detach().cpu().numpy(), X_np[::-1], atol=1e-12)
-
-    t_neg_bf16 = -torch.tensor(X_np, dtype=torch.bfloat16, device="cuda")
-    cp_from_t = _kernel_common._as_backend_float64(t_neg_bf16, cp, ref_arr=None)
+    assert isinstance(t_from_u16, torch.Tensor) and t_from_u16.is_cuda and t_from_u16.dtype == torch.float64
+    assert_allclose(t_from_u16.detach().cpu().numpy(), np.arange(1, 13, dtype=np.float64).reshape(6, 2), atol=1e-12)
     assert isinstance(cp_from_t, cp.ndarray) and cp_from_t.dtype == cp.float64
-    assert_allclose(cp.asnumpy(cp_from_t), t_neg_bf16.double().cpu().numpy(), atol=1e-6)
+    assert_allclose(cp.asnumpy(cp_from_t), expected_neg, atol=1e-6)
+
+    # DLPack failure with ref_arr=None must fail closed instead of falling back to host .get()
+    with monkeypatch.context() as m:
+        m.setattr(backend_utils, "_cupy_to_torch_dlpack", lambda *a, **k: None)
+        with pytest.raises(RuntimeError, match="DLPack"):
+            _kernel_common._as_backend_float64(X_cp_rev, torch, ref_arr=None)
+
+    # Mixed-dtype complex DataFrame must fail closed on CuPy too
+    try:
+        import pandas as pd
+    except ImportError:
+        return
+    df_complex_mixed = pd.DataFrame(
+        {"a": np.array([1.0 + 2.0j, 3.0 + 0.0j, 4.0 + 1.0j]), "b": pd.Series([1.0, 2.0, 3.0], dtype="Float64")}
+    )
+    with pytest.raises(ValueError, match="must be real-valued"):
+        KernelDensityEstimator(bandwidth=0.6, backend="cupy", device="cuda").fit(df_complex_mixed)
 
 
 @pytest.mark.gpu

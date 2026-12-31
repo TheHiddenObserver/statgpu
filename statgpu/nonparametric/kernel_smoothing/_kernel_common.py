@@ -7,7 +7,12 @@ from typing import Any, Union
 
 import numpy as np
 
-from statgpu.backends._utils import _cupy_asarray_on_device, _cupy_dev, _require_real_array
+from statgpu.backends._utils import (
+    _cupy_asarray_on_device,
+    _cupy_dev,
+    _is_pandas_object,
+    _require_real_array,
+)
 
 from statgpu.backends import (
     _get_torch_device_str,
@@ -60,7 +65,8 @@ def _torch_device_from_data(data) -> str:
 
 
 def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
-    d = str(device).strip().lower()
+    raw = device.value if hasattr(device, "value") else device
+    d = str(raw).strip().lower()
     if d in ("numpy", "cpu"):
         return "numpy"
     if d == "torch":
@@ -96,6 +102,8 @@ def _auto_backend_from_device(device: str, prefer_torch: bool = False) -> str:
             f"device='{device}' requires a working cupy CUDA backend; "
             "no CPU or Torch fallback is performed. Use device='auto' for automatic selection."
         )
+    if d != "auto":
+        raise ValueError(f"Unsupported device: {device!r}")
     # Default ('auto'): prefer CuPy, then Torch CUDA, then NumPy
     try:
         import cupy as cp
@@ -193,6 +201,8 @@ def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
             values = values.get()
         elif _torch_dev(values) is not None:
             values = values.detach().resolve_conj().resolve_neg().cpu().double().numpy()
+        elif _is_pandas_object(values) and hasattr(values, "to_numpy"):
+            values = values.to_numpy(dtype=np.float64)
         return np.asarray(values, dtype=np.float64)
     if xp_name == "torch":
         if _cupy_dev(values) is not None:
@@ -200,23 +210,21 @@ def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
             target = _torch_dev(ref_arr)
             with values.device:
                 import cupy as cp
-                contig = cp.ascontiguousarray(values)
+                contig = cp.ascontiguousarray(values, dtype=cp.float64)
                 tensor = _cupy_to_torch_dlpack(
                     contig, device=str(target) if target is not None else None
                 )
             if tensor is not None:
                 return tensor.to(dtype=xp.float64)
-            if target is None or target.type == "cpu":
+            if target is not None and target.type == "cpu":
                 values = values.get()
             else:
                 raise RuntimeError(
                     "Failed to convert CuPy array to Torch CUDA via DLPack without host copy"
                 )
-        elif (
-            _torch_dev(values) is None
-            and getattr(type(values), "__module__", "").startswith("pandas.")
-            and hasattr(values, "to_numpy")
-        ):
+        elif _torch_dev(values) is not None:
+            values = values.detach().resolve_conj().resolve_neg()
+        elif _is_pandas_object(values) and hasattr(values, "to_numpy"):
             values = values.to_numpy(dtype=np.float64)
         if isinstance(values, np.ndarray) and any(stride < 0 for stride in values.strides):
             # Torch does not support wrapping a reversed NumPy view. Copy only
@@ -245,7 +253,7 @@ def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
             # without calling .cpu(), .numpy(), or __array__.
         elif (
             _cupy_dev(values) is None
-            and getattr(type(values), "__module__", "").startswith("pandas.")
+            and _is_pandas_object(values)
             and hasattr(values, "to_numpy")
         ):
             values = values.to_numpy(dtype=np.float64)

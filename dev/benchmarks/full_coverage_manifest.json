@@ -691,7 +691,7 @@
       "historical_v2_execution_status": "CPU137pass1known_failure173",
       "historical_v2_invocation_validation": "CLIverified; worker138CPUcases137pass1knownFsamplingfailure#173;149contracttests pass",
       "source_dependencies_sha256": {
-        "statgpu/inference/_distributions_backend.py": "4d71e744192eb75975fae777fbab0ae6a4f225ad79c12e02fb7d22ab86031723"
+        "statgpu/inference/_distributions_backend.py": "dd5664b7613ff8910e6ebbd5f69926c2e4a272555d3de7e8345abce050ac7798"
       }
     },
     {

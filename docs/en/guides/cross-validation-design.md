@@ -1,7 +1,7 @@
 # How statgpu Cross-Validation Works
 
 > Language: English  
-> Last updated: 2026-10-11
+> Last updated: 2026-12-30
 > This page: public design and execution model for cross-validation  
 > Switch: [Chinese](../../cn/guides/cross-validation-design.md)
 
@@ -133,7 +133,7 @@ A selection cache may reuse previously computed selection evidence under that co
 
 Explicit device requests and automatic device selection serve different purposes.
 
-Use `device="cpu"`, `"cuda"`, or `"torch"` to request a particular execution backend. Dedicated linear-model CV estimators reject unavailable explicit accelerator requests. Device behavior is estimator-specific; consult [Device and GPU Memory](device-and-memory.md), including its kernel/spline exceptions, before relying on placement.
+Use `device="cpu"`, `"cuda"`, or `"torch"` to request a particular execution backend. Dedicated linear-model CV estimators reject unavailable explicit accelerator requests. Device behavior is estimator-specific; consult [Device and GPU Memory](device-and-memory.md), including its kernel/spline placement rules and reporting boundaries, before relying on placement.
 
 With `device="auto"`, backend choice can depend on availability and the workload. Use an explicit device setting when the application requires a particular backend, and check the estimator's documented device restrictions.
 

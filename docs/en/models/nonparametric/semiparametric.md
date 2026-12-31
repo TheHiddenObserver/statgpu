@@ -1,7 +1,7 @@
 # GAM (Generalized Additive Model)
 
 > Language: English  
-> Last updated: 2026-10-09
+> Last updated: 2026-12-30
 > This page: Model documentation  
 > Switch: [Chinese](../../../cn/models/nonparametric/semiparametric.md)
 
