@@ -500,6 +500,21 @@ class LassoCV(CVEstimatorBase):
             getattr(self, "admm_rho", getattr(self, "_admm_rho", 1.0)),
             name="admm_rho",
         )
+        _raw_max_iter = getattr(self, "max_iter", getattr(self, "_max_iter", 1000))
+        if (
+            isinstance(_raw_max_iter, (bool, np.bool_))
+            or not isinstance(_raw_max_iter, (int, np.integer))
+            or int(_raw_max_iter) < 0
+        ):
+            raise ValueError(
+                f"max_iter must be a non-negative integer, got {_raw_max_iter!r}."
+            )
+        _max_iter_val = int(_raw_max_iter)
+        self._max_iter = _max_iter_val
+
+        _raw_lipschitz = getattr(self, "lipschitz_L", getattr(self, "_lipschitz_L", None))
+        if _raw_lipschitz is not None:
+            _validate_admm_rho(_raw_lipschitz, name="lipschitz_L")
         device_name = self._get_compute_device().value
         effective_cv_solver = self._resolve_cv_solver(device_name)
         X_cv, y_cv, sample_weight_cv = self._prepare_cv_inputs_for_resolved_device(
@@ -549,7 +564,7 @@ class LassoCV(CVEstimatorBase):
         estimator = Lasso(
             alpha=selected_alpha,
             fit_intercept=self._fit_intercept,
-            max_iter=self._max_iter,
+            max_iter=_max_iter_val,
             tol=self._tol,
             stopping=_stop,
             inference_method=self._inference_method,
@@ -557,7 +572,7 @@ class LassoCV(CVEstimatorBase):
             n_jobs=self.n_jobs,
             compute_inference=self._compute_inference_enabled,
             solver=_final_solver,
-            lipschitz_L=self.lipschitz_L,
+            lipschitz_L=_raw_lipschitz,
             admm_rho=_admm_rho_val,
             gpu_memory_cleanup=self._gpu_memory_cleanup,
         )

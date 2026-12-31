@@ -511,30 +511,33 @@ class _PenalizedFitMixin:
         _loss_name_stop = str(
             getattr(self._loss, "name", "") if hasattr(self, "_loss") else self.loss
         ).strip().lower()
-        _allowed_stopping = (
-            ("coef_delta", "kkt", "objective")
-            if _loss_name_stop == "cox_ph"
-            else ("coef_delta", "kkt")
-        )
-        if _stopping_req not in _allowed_stopping:
-            raise ValueError(
-                f"stopping must be one of {_allowed_stopping}, got {_raw_stopping!r}."
-            )
         _is_sparse_gaussian = (
             _loss_name_stop == "squared_error"
             and _pen_name_stop in ("l1", "elasticnet", "en")
         )
+        _supports_kkt = _is_sparse_gaussian and selected_solver in (
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+        )
         if _stopping_req == "kkt":
-            if not _is_sparse_gaussian or selected_solver not in (
-                "fista",
-                "fista_bb",
-                "coordinate_descent",
-            ):
+            if not _supports_kkt:
                 raise ValueError(
                     f"stopping='kkt' is supported only for direct sparse Gaussian "
                     f"L1/ElasticNet fits with solver in {{'fista', 'fista_bb', 'coordinate_descent'}}; "
                     f"got loss={_loss_name_stop!r}, penalty={_pen_name_stop!r}, "
                     f"solver={selected_solver!r}."
+                )
+        else:
+            if _loss_name_stop == "cox_ph":
+                _allowed_stopping = ("coef_delta", "objective")
+            elif _supports_kkt:
+                _allowed_stopping = ("coef_delta", "kkt")
+            else:
+                _allowed_stopping = ("coef_delta",)
+            if _stopping_req not in _allowed_stopping:
+                raise ValueError(
+                    f"stopping must be one of {_allowed_stopping}, got {_raw_stopping!r}."
                 )
 
         # Convert sample_weight to target backend once (avoids CPU/CUDA mismatch)

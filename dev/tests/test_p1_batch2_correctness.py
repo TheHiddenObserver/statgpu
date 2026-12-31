@@ -597,6 +597,8 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         np.array([1, 2, 3, 4], dtype="timedelta64[D]"),
         [True, 1.0, 1.0, 1.0],
         (False, 1.0, 1.0, 1.0),
+        [np.array(True), 1.0, 1.0, 1.0],
+        [np.array("1.0"), 1.0, 1.0, 1.0],
         np.ones((4, 1)),
         np.ones(3),
         np.array([1.0, np.nan, 1.0, 1.0]),
@@ -680,6 +682,51 @@ def test_issue217_krr_aligns_device_before_float64_cast(monkeypatch):
     )
     assert w.dtype == np.float64
     assert events[0][0] == "align" and events[1][0] == "astype"
+
+
+def test_issue217_kernel_ridge_pandas_series_sample_weight():
+    pd = pytest.importorskip("pandas")
+    rng = np.random.default_rng(2178)
+    X = rng.normal(size=(12, 2))
+    y = np.sin(X[:, 0]) + 0.5 * X[:, 1]
+    w_np = np.linspace(0.5, 2.0, len(X))
+
+    ref_kr = KernelRidge(alpha=0.5, gamma=0.5, device="cpu").fit(X, y, sample_weight=w_np)
+    ref_cv = KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=3, random_state=2, device="cpu").fit(
+        X, y, sample_weight=w_np
+    )
+
+    for s in (
+        pd.Series(w_np),
+        pd.Series(w_np, dtype="Float64"),
+        pd.Series(np.arange(1, len(X) + 1), dtype="int64"),
+        pd.Series(np.arange(1, len(X) + 1), dtype="Int64"),
+    ):
+        w_arr = s.to_numpy(dtype=np.float64)
+        kr = KernelRidge(alpha=0.5, gamma=0.5, device="cpu").fit(X, y, sample_weight=s)
+        cv = KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=3, random_state=2, device="cpu").fit(
+            X, y, sample_weight=s
+        )
+        if np.allclose(w_arr, w_np):
+            assert_allclose(kr.dual_coef_, ref_kr.dual_coef_, rtol=1e-11, atol=1e-12)
+            assert_allclose(cv.dual_coef_, ref_cv.dual_coef_, rtol=1e-11, atol=1e-12)
+        else:
+            assert np.isfinite(kr.dual_coef_).all() and np.isfinite(cv.dual_coef_).all()
+
+    bad_series = [
+        pd.Series([True] * len(X), dtype="boolean"),
+        pd.Series(["1.0"] * len(X), dtype="string"),
+        pd.Series([1.0, 2.0] * (len(X) // 2), dtype="category"),
+        pd.Series(pd.date_range("2020-01-01", periods=len(X))),
+        pd.Series([1.0, pd.NA] + [1.0] * (len(X) - 2), dtype="Float64"),
+    ]
+    for bad_s in bad_series:
+        with pytest.raises(ValueError):
+            KernelRidge(alpha=0.5, gamma=0.5, device="cpu").fit(X, y, sample_weight=bad_s)
+        with pytest.raises(ValueError):
+            KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=3, random_state=2, device="cpu").fit(
+                X, y, sample_weight=bad_s
+            )
 
 
 @pytest.mark.parametrize("multi_output", [False, True])
@@ -945,6 +992,36 @@ def test_issue219_chi2_gamma_forwarding_and_precedence(cls, metric):
     assert_allclose(default_m.dual_coef_, explicit_1.dual_coef_, rtol=1e-11, atol=1e-12)
 
 
+def test_issue219_chi2_gamma_zero_edge_cases():
+    from statgpu.nonparametric.kernel_methods import chi2_kernel
+
+    # NaN, +inf, and complex inputs must raise ValueError at gamma=0.0
+    for bad_X in (
+        np.array([[np.nan, 1.0], [2.0, 3.0]]),
+        np.array([[np.inf, 1.0], [2.0, 3.0]]),
+        np.array([[1.0 + 0j, 2.0], [3.0, 4.0]]),
+    ):
+        with pytest.raises(ValueError):
+            chi2_kernel(bad_X, gamma=0.0, xp=np)
+
+    # Large finite non-negative inputs must NOT overflow to NaN or warn
+    X_big = np.array([[1e200, 0.0], [0.0, 1e200]])
+    y_big = np.array([1.0, 2.0])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        K_big = chi2_kernel(X_big, gamma=0.0, xp=np)
+        kr_big = KernelRidge(alpha=1.0, kernel="chi2", gamma=0.0, device="cpu").fit(X_big, y_big)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert_allclose(K_big, np.ones((2, 2), dtype=np.float64), rtol=0, atol=0)
+    assert np.isfinite(kr_big.dual_coef_).all()
+
+    # float32 input preserves float32 dtype matching gamma > 0
+    X_f32 = np.array([[0.2, 0.5], [1.0, 2.0]], dtype=np.float32)
+    K_f32 = chi2_kernel(X_f32, gamma=0.0, xp=np)
+    assert K_f32.dtype == np.float32
+    assert_allclose(K_f32, np.ones((2, 2), dtype=np.float32), rtol=0, atol=0)
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("device", ["cuda", "torch"])
 @pytest.mark.parametrize("metric", ["chi2", "chi-squared"])
@@ -1110,6 +1187,15 @@ def test_issue233_unsupported_stopping_combinations_raise_value_error():
     with pytest.raises(ValueError, match="max_iter"):
         Lasso(alpha=0.1, solver="fista", stopping="kkt", max_iter=-1, device="cpu", compute_inference=False).fit(X, y)
 
+    # Error messages for unrecognized stopping do not falsely advertise unsupported 'kkt'
+    with pytest.raises(ValueError, match=r"\('coef_delta',\)"):
+        Lasso(alpha=0.1, solver="admm", stopping="bogus", device="cpu", compute_inference=False).fit(X, y)
+
+    from statgpu.linear_model import PenalizedCoxPHModel
+    y_surv = np.column_stack([np.linspace(1.0, 10.0, len(X)), np.ones(len(X), dtype=np.float64)])
+    with pytest.raises(ValueError, match=r"\('coef_delta', 'objective'\)"):
+        PenalizedCoxPHModel(alpha=0.1, stopping="bogus", device="cpu").fit(X, y_surv)
+
     # converged_ is cleared when refitting onto a non-FISTA/CD path (e.g., exact L2 or ADMM)
     m_refit = PenalizedLinearRegression(
         penalty="l1", alpha=0.1, solver="fista", stopping="kkt",
@@ -1119,6 +1205,28 @@ def test_issue233_unsupported_stopping_combinations_raise_value_error():
     m_refit.set_params(penalty="l2", solver="exact", stopping="coef_delta")
     m_refit.fit(X, y)
     assert not hasattr(m_refit, "converged_")
+
+
+def test_issue233_lassocv_rejects_invalid_max_iter_and_lipschitz_before_cv(monkeypatch):
+    from statgpu.linear_model.wrappers import _lasso as lasso_wrap
+
+    X = np.eye(6)
+    y = np.ones(6)
+    cv_calls = []
+
+    def spy_cv(*args, **kwargs):
+        cv_calls.append(1)
+        raise AssertionError("_select_lasso_alpha_cv must not run for invalid max_iter/lipschitz_L")
+
+    monkeypatch.setattr(lasso_wrap, "_select_lasso_alpha_cv", spy_cv)
+
+    for bad_mi in (True, False, -1, 1.5):
+        with pytest.raises(ValueError, match="max_iter"):
+            LassoCV(alphas=[0.1, 0.2], cv=2, max_iter=bad_mi, device="cpu", compute_inference=False).fit(X, y)
+    for bad_L in (0.0, -1.0, np.nan, np.inf, True):
+        with pytest.raises(ValueError, match="lipschitz_L"):
+            LassoCV(alphas=[0.1, 0.2], cv=2, lipschitz_L=bad_L, device="cpu", compute_inference=False).fit(X, y)
+    assert cv_calls == []
 
 
 @pytest.mark.gpu

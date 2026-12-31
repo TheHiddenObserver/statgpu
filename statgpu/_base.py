@@ -7,6 +7,7 @@ from __future__ import annotations
 __all__ = ["BaseEstimator"]
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from typing import Optional, Union, Any
 import copy
 import functools
@@ -23,6 +24,7 @@ from statgpu.backends import (
     _numpy_to_torch_tensor,
     _move_torch_tensor,
 )
+from statgpu.backends._utils import _is_pandas_object
 
 
 class BaseEstimator(ABC):
@@ -527,7 +529,7 @@ class BaseEstimator(ABC):
         elif backend == "cupy":
             return self._to_cupy(X)
         elif backend == "numpy":
-            if hasattr(X, "get"):
+            if hasattr(X, "get") and not _is_pandas_object(X) and not isinstance(X, Mapping):
                 return X.get()
             # Handle torch tensors that may be on CUDA — must move to CPU first
             if hasattr(X, 'cpu') and hasattr(X, 'numpy'):
@@ -549,7 +551,7 @@ class BaseEstimator(ABC):
                 pass
 
         # Convert to numpy first for CPU paths or for non-CuPy inputs.
-        if hasattr(X, "get"):  # CuPy-like array
+        if hasattr(X, "get") and not _is_pandas_object(X) and not isinstance(X, Mapping):  # CuPy-like array
             X_np = X.get()
         elif hasattr(X, "cpu"):  # PyTorch tensor
             X_cpu = X.detach().cpu() if hasattr(X, "detach") else X.cpu()

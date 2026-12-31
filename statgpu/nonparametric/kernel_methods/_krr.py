@@ -23,6 +23,7 @@ from statgpu.backends import (
 from statgpu.backends._utils import (
     _cupy_asarray_on_device,
     _cupy_dev,
+    _is_pandas_object,
     _require_real_array,
 )
 
@@ -76,6 +77,8 @@ def _sequence_contains_invalid_weight_elem(value) -> bool:
     """Recursively inspect plain Python sequences before NumPy type promotion."""
     if isinstance(value, _INVALID_WEIGHT_SCALAR_TYPES):
         return True
+    if getattr(value, "dtype", None) is not None:
+        return _is_invalid_weight_dtype(value)
     if isinstance(value, (list, tuple)):
         return any(_sequence_contains_invalid_weight_elem(item) for item in value)
     return False
@@ -92,6 +95,9 @@ def _is_invalid_weight_dtype(value) -> bool:
         return True
     dtype = getattr(value, "dtype", None)
     if dtype is not None:
+        dtype_str = str(dtype).lower()
+        if dtype_str == "category":
+            return True
         kind = getattr(dtype, "kind", None)
         if kind is not None:
             if kind in ("i", "u", "f"):
@@ -102,7 +108,6 @@ def _is_invalid_weight_dtype(value) -> bool:
                     for elem in np.asarray(value).ravel()
                 )
             return True
-        dtype_str = str(dtype).lower()
         return "bool" in dtype_str or "complex" in dtype_str
     if _cupy_dev(value) is not None or _torch_dev(value) is not None:
         return False
@@ -193,8 +198,16 @@ def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn, ref_
     if _is_invalid_weight_dtype(sample_weight):
         raise ValueError("sample_weight must be a 1D finite non-negative numeric array")
     _require_real_array(sample_weight, "sample_weight")
+    sw_input = sample_weight
+    if _is_pandas_object(sw_input) and hasattr(sw_input, "to_numpy"):
+        try:
+            sw_input = sw_input.to_numpy(dtype=np.float64, na_value=np.nan)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "sample_weight must be a 1D finite non-negative numeric array"
+            ) from exc
     try:
-        w_raw = to_array_fn(sample_weight)
+        w_raw = to_array_fn(sw_input)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             "sample_weight must be a 1D finite non-negative numeric array"
