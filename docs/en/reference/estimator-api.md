@@ -1,7 +1,7 @@
 # Shared estimator API
 
 > Language: English  
-> Last updated: 2026-10-17  
+> Last updated: 2026-12-30  
 > Switch: [Chinese](../../cn/reference/estimator-api.md)
 
 This reference describes inherited `BaseEstimator` methods. A method appearing on an estimator does not imply that the model supplies coefficient p-values or cached training arrays. See the model's reference for overrides and available fitted results. These helpers do not refit a model, choose a scientifically valid resampling scheme, or correct variable-selection uncertainty automatically.
@@ -70,7 +70,7 @@ Returns `BootstrapResult`: `observed` (the original scalar), `samples` (length `
 
 **Whole-cluster sampling.** With G distinct clusters, each `cluster` resample independently draws G clusters with replacement and concatenates every row in the selected groups. Row order within each cluster and alignment across input arrays are preserved. Clusters are never truncated or padded. Unequal-size groups produce variable row counts and use scalar callbacks without batch probes; equal-size groups retain dense batched sampling. The metadata records `resampling_unit="cluster"`, integer `n_clusters=G` and `clusters_per_resample=G`, and Boolean `variable_sample_size` indicating whether the original group sizes differ. `n_samples` remains the original row count, while `samples` contains one scalar per resample.
 
-For a runnable numeric-label validator and the missing-label limitation, see [label validation](../guides/inference-api.md#validate-resampling-labels-before-calling). Do not put unrelated missing group identities into an artificial common group.
+For a runnable numeric-label validator and label-validation rules, see [label validation](../guides/inference-api.md#validate-resampling-labels-before-calling). Do not put unrelated missing group identities into an artificial common group.
 
 **Moving-block definition.** `strategy="block"` draws `ceil(n / b)` starting
 positions independently with replacement from `0, ..., n-b`, where

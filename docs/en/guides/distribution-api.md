@@ -172,12 +172,13 @@ in the interior when checking against a reference.
 
 ## Check missing observations before density evaluation
 
-Validate observations separately from distribution parameters. All native PDF
-and PMF methods—including `uniform`, `expon`, `chi2`, `gamma`, `beta`, `f`,
-`weibull_min`, `lognorm`, `poisson`, and `binom`—preserve `NaN` observations
-as `NaN` rather than turning them into `0.0`. Reject or deliberately handle
-missing observations before evaluating a likelihood or aggregate density; do
-not replace `NaN` with an arbitrary numeric value.
+Validate observations separately from distribution parameters. In the
+unreleased source, all native PDF and PMF methods—including `uniform`,
+`expon`, `chi2`, `gamma`, `beta`, `f`, `weibull_min`, `lognorm`, `poisson`,
+and `binom`—preserve `NaN` observations as `NaN` rather than turning them
+into `0.0` (published 0.3.0 returned `0.0` on those ten methods). Reject or
+deliberately handle missing observations before evaluating a likelihood or
+aggregate density; do not replace `NaN` with an arbitrary numeric value.
 
 ```python
 # Example: validate_density_inputs
@@ -379,13 +380,16 @@ instance-level caches; proxies construct distribution objects per call.
 
 ### Torch small-shape fallback behavior
 
-When Torch lacks native incomplete-beta functions, its scalar fallback uses a
-regularized continued fraction in float64 with per-element bracketed
-Newton-bisection refinement for quantiles. This handles small positive shapes
-(including `a < 1`, `beta(0.5, 0.5)`, `t(df=1)`, and `f(dfn=1, dfd=10)`)
-accurately across both `use_lut=True` and `use_lut=False` modes without
-singular endpoint quadrature. As with any numerical distribution path, verify
-extreme tails against a reference when needed:
+In the unreleased source, when Torch lacks native incomplete-beta functions,
+the scalar `use_lut=False` forward fallback evaluates a regularized continued
+fraction in float64 (without singular endpoint quadrature), while `use_lut=True`
+retains the forward SciPy LUT. For inverse quantiles (`ppf`/`isf`), both
+`use_lut=True` and `use_lut=False` refine with the continued fraction and
+per-element bracketed Newton-bisection, accurately handling small positive
+shapes (`a < 1`, `beta(0.5, 0.5)`, `t(df=1)`, `f(dfn=1, dfd=10)`). Published
+0.3.0 instead uses singular endpoint quadrature that corrupts those small-shape
+probabilities and quantiles; use NumPy/SciPy on 0.3.0, and verify extreme tails
+against a reference when needed:
 
 ```python
 # Example: small_shape_quantiles

@@ -48,8 +48,8 @@ def test_torch_restrictions_present_in_learner_and_complete_reference(language):
         if language == "cn":
             anchor = "### 当前 Torch 限制" if "models" in relative else "### Torch 参数限制"
         section = text.split(anchor, 1)[1].split("\n## ", 1)[0]
-        # Shared weight/query shape helpers and KDE bootstrap are repaired;
-        # per-feature regression widths and spline vectors remain restricted.
+        # Shared weight/query shape helpers, per-feature regression widths,
+        # spline vectors, and KDE bootstrap are all supported on Torch.
         for required in ("bandwidth_per_feature", "bootstrap", "NumPy", "CPU"):
             assert required.lower() in section.lower()
         assert ("weights" in section.lower()) if language == "en" else ("权重" in section)
@@ -150,8 +150,9 @@ def test_weighted_torch_fit_should_accept_valid_weights(kind):
 
 
 @pytest.mark.parametrize("widths", [.5, [.5, .5]])
-def test_torch_absolute_widths_should_accept_scalar_or_vector(widths):
+def test_torch_absolute_widths_should_accept_scalar_or_vector(widths, monkeypatch):
     torch = pytest.importorskip("torch")
+    monkeypatch.setattr(_device_manager, "_current_device", Device.AUTO)
     model = fit_kernel_regression(X, Y, bandwidth_per_feature=widths,
                                   kernel_metric="diagonal", backend="torch")
     assert isinstance(model.covariance_, torch.Tensor)

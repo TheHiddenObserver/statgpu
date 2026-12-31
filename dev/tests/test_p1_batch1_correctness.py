@@ -97,11 +97,14 @@ def test_issue186_nan_observation_preserved_numpy_proxy_and_fixed(name, method, 
     scalar_proxy = proxy_fn(np.nan, backend="numpy", **params)
     assert np.isnan(scalar_fixed) and np.isnan(scalar_proxy)
 
-    # Mixed array with interior, out-of-support, and NaN
+    # Mixed array with interior, out-of-support, and NaN (must not emit RuntimeWarning)
     arr = np.asarray(mixed, dtype=np.float64)
     expected = ref_fn(arr, **params)
-    actual_fixed = fixed_fn(arr, **params)
-    actual_proxy = proxy_fn(arr, backend="numpy", **params)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        actual_fixed = fixed_fn(arr, **params)
+        actual_proxy = proxy_fn(arr, backend="numpy", **params)
+    assert not caught, [str(w.message) for w in caught]
     assert actual_fixed.shape == arr.shape and actual_fixed.dtype == np.float64
     assert_allclose(actual_fixed, expected, rtol=1e-11, atol=1e-12, equal_nan=True)
     assert_allclose(actual_proxy, expected, rtol=1e-11, atol=1e-12, equal_nan=True)
@@ -121,6 +124,13 @@ def test_issue186_discrete_boundary_edge_cases_preserved():
     assert np.isnan(inference.binom.pmf(np.nan, n=5, p=0.0, backend="numpy"))
     assert np.isnan(inference.uniform.pdf(0.5, scale=np.nan, backend="numpy"))
     assert np.isnan(inference.chi2.pdf(1.0, df=np.nan, backend="numpy"))
+    # Beta b=1.0 out-of-support must not warn on 0.0 * log1p(-1.0)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        out = inference.beta.pdf(np.array([-0.1, 0.5, 1.2, np.nan]), a=2.0, b=1.0, backend="numpy")
+    assert not caught, [str(w.message) for w in caught]
+    assert_allclose(out[:3], [0.0, 1.0, 0.0], atol=1e-12)
+    assert np.isnan(out[3])
 
 
 @pytest.mark.parametrize("name,method,params,mixed,extra_kw", _ISSUE186_CASES, ids=[c[0] for c in _ISSUE186_CASES])
@@ -138,7 +148,19 @@ def test_issue186_nan_observation_preserved_torch_cpu(name, method, params, mixe
     proxy_res = getattr(getattr(inference, name), method)(
         torch.tensor(float("nan"), dtype=torch.float64, device="cpu"), **params,
     )
-    assert isinstance(proxy_res, torch.Tensor) and bool(torch.isnan(proxy_res))
+    assert isinstance(proxy_res, torch.Tensor) and proxy_res.dtype == torch.float64 and bool(torch.isnan(proxy_res))
+    # Invalid/NaN parameter branch must also stay float64 on Torch
+    if "scale" in extra_kw:
+        bad_out = getattr(fixed, method)(arr, **params, scale=float("nan"))
+    elif name == "chi2":
+        bad_out = fixed.pdf(arr, df=float("nan"))
+    elif name == "f":
+        bad_out = fixed.pdf(arr, dfn=float("nan"), dfd=10.0)
+    elif name == "poisson":
+        bad_out = fixed.pmf(arr, mu=float("nan"))
+    else:
+        bad_out = fixed.pmf(arr, n=20, p=float("nan"))
+    assert isinstance(bad_out, torch.Tensor) and bad_out.dtype == torch.float64 and bool(torch.all(torch.isnan(bad_out)))
 
 
 @pytest.mark.gpu
@@ -165,6 +187,19 @@ def test_issue186_nan_observation_preserved_torch_gpu(name, method, params, mixe
     expected = ref_fn(np.asarray(mixed, dtype=np.float64), **params)
     assert isinstance(actual, torch.Tensor) and actual.is_cuda and actual.dtype == torch.float64
     assert_allclose(actual.detach().cpu().numpy(), expected, rtol=1e-11, atol=1e-12, equal_nan=True)
+    # Invalid/NaN parameter branch stays float64 on Torch CUDA
+    if "scale" in extra_kw:
+        bad_out = getattr(fixed, method)(arr, **params, scale=float("nan"))
+    elif name == "chi2":
+        bad_out = fixed.pdf(arr, df=float("nan"))
+    elif name == "f":
+        bad_out = fixed.pdf(arr, dfn=float("nan"), dfd=10.0)
+    elif name == "poisson":
+        bad_out = fixed.pmf(arr, mu=float("nan"))
+    else:
+        bad_out = fixed.pmf(arr, n=20, p=float("nan"))
+    assert isinstance(bad_out, torch.Tensor) and bad_out.is_cuda and bad_out.dtype == torch.float64
+    assert bool(torch.all(torch.isnan(bad_out)))
 
 
 # =============================================================================
@@ -248,6 +283,47 @@ def test_issue201_direct_fallback_lentz_and_newton_edges():
         sf._betaincinv_newton(500.0, 500.0, q_big).numpy(),
         stats.beta.ppf(q_big.numpy(), 500.0, 500.0),
         atol=1e-11, rtol=1e-11,
+    )
+
+    # Non-finite shape parameters return NaN immediately without spinning
+    assert bool(torch.all(torch.isnan(sf._betainc_integral(float("inf"), 1.0, x_big))))
+    assert bool(torch.all(torch.isnan(sf._betaincinv_newton(float("inf"), 1.0, q_big))))
+    assert bool(torch.all(torch.isnan(sf.betaincinv(float("inf"), 1.0, q_big))))
+
+
+@pytest.mark.parametrize("use_lut", [True, False])
+def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
+    """Ensure tiny-shape lower/upper tail quantiles stay strictly bracketed and accurate."""
+    torch = pytest.importorskip("torch")
+    sf = TorchSpecialFunctions(device="cpu", use_lut=use_lut)
+
+    # Very small a < 1 where lo*hi underflows and lo==0 requires power-law step
+    beta_dist = get_distribution("beta", backend="torch", device="cpu", use_lut=use_lut)
+    assert_allclose(
+        beta_dist.ppf(0.01, a=0.05, b=1.0).numpy(),
+        stats.beta.ppf(0.01, 0.05, 1.0),
+        rtol=1e-9, atol=0.0,
+    )
+    assert_allclose(
+        beta_dist.ppf(0.99, a=1.0, b=0.05).numpy(),
+        stats.beta.ppf(0.99, 1.0, 0.05),
+        rtol=1e-9, atol=0.0,
+    )
+    assert_allclose(
+        beta_dist.ppf(1e-8, a=0.2, b=3.5).numpy(),
+        stats.beta.ppf(1e-8, 0.2, 3.5),
+        rtol=1e-9, atol=0.0,
+    )
+    t_dist = get_distribution("t", backend="torch", device="cpu", use_lut=use_lut)
+    assert_allclose(
+        t_dist.ppf(0.01, df=0.1).numpy(),
+        stats.t.ppf(0.01, 0.1),
+        rtol=1e-8, atol=0.0,
+    )
+    assert_allclose(
+        sf.betaincinv(0.05, 0.5, torch.tensor([1e-8], dtype=torch.float64)).numpy(),
+        stats.beta.ppf([1e-8], 0.05, 0.5),
+        rtol=1e-8, atol=0.0,
     )
 
 
@@ -560,6 +636,49 @@ def test_issue214_valid_labels_preserve_permutation_multiset_and_group_membershi
             assert_allclose(np.sort(row[3:]), [100.0, 200.0, 300.0])
 
 
+def test_issue214_reject_2d_and_scalar_labels_and_accept_literal_strings():
+    x = np.arange(1.0, 5.0)
+    labels_2d = np.array([[0, 0], [1, 1]])
+    for bad in (labels_2d, 0, np.array(0)):
+        with pytest.raises(ValueError, match="same length"):
+            bootstrap_statistic(
+                np.mean, x, strategy="stratified", strata=bad, n_resamples=5, backend="numpy",
+            )
+        with pytest.raises(ValueError, match="same length"):
+            bootstrap_statistic(
+                np.mean, x, strategy="cluster", clusters=bad, n_resamples=5, backend="numpy",
+            )
+        with pytest.raises(ValueError, match="same length"):
+            permutation_test(
+                lambda X_, y_: y_.mean(axis=-1), x, x, strategy="stratified", strata=bad,
+                n_resamples=5, backend="numpy",
+            )
+        with pytest.raises(ValueError, match="same length"):
+            permutation_test(
+                lambda X_, y_: y_.mean(axis=-1), x, x, strategy="grouped", groups=bad,
+                n_resamples=5, backend="numpy",
+            )
+
+    # Literal string IDs ("nan", "None", "NaT") remain valid string labels
+    literal = np.array(["nan", "nan", "None", "NaT"])
+    res_boot = bootstrap_statistic(
+        np.mean, x, strategy="stratified", strata=literal, n_resamples=7, random_state=2, backend="numpy",
+    )
+    assert res_boot.samples.shape == (7,)
+    res_perm = permutation_test(
+        lambda X_, y_: y_.mean(axis=-1), x, x, strategy="grouped", groups=literal,
+        n_resamples=7, random_state=2, backend="numpy",
+    )
+    assert_allclose(res_perm.samples, np.full(7, x.mean()), atol=1e-12)
+
+    # Incomparable nonmissing object labels raise ValueError clearly
+    incomp = np.array([1, "a", 1, "a"], dtype=object)
+    with pytest.raises(ValueError, match="mutually comparable"):
+        bootstrap_statistic(np.mean, x, strategy="stratified", strata=incomp, n_resamples=5, backend="numpy")
+    with pytest.raises(ValueError, match="mutually comparable"):
+        permutation_test(lambda X_, y_: y_.mean(axis=-1), x, x, strategy="grouped", groups=incomp, n_resamples=5, backend="numpy")
+
+
 def test_issue214_reject_missing_labels_torch_cpu():
     torch = pytest.importorskip("torch")
     x = torch.arange(1.0, 5.0, dtype=torch.float64)
@@ -615,27 +734,64 @@ def test_issue223_gam_predict_accepts_1d_multivariate_torch_vector(monkeypatch):
     assert pred_vec.shape == (1,)
     assert_allclose(pred_vec, pred_mat, rtol=1e-12, atol=1e-12)
     assert_allclose(pred_vec, expected, rtol=1e-10, atol=1e-10)
+    # Wrong-length 1D query vector raises ValueError cleanly
+    with pytest.raises(ValueError, match="incompatible"):
+        gam_t.predict(torch.tensor([0.1, 0.2, 0.3], dtype=torch.float64))
+
+
+def test_issue231_pandas_inputs_supported_across_smoothing_and_splines():
+    pd = pytest.importorskip("pandas")
+    X_np = np.array([[-1.0, 0.0], [0.0, 2.0], [1.0, -1.0], [2.0, 1.0], [0.5, 0.5]])
+    y_np = np.arange(5.0)
+    df = pd.DataFrame(X_np, columns=["a", "b"])
+    s = pd.Series(y_np, name="y")
+
+    kde = KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(df)
+    assert_allclose(kde.pdf(df.iloc[:2]), KernelDensityEstimator(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np).pdf(X_np[:2]))
+    kr = KernelRegression(bandwidth=0.6, backend="numpy", device="cpu").fit(df, s)
+    assert_allclose(kr.predict(df.iloc[:2]), KernelRegression(bandwidth=0.6, backend="numpy", device="cpu").fit(X_np, y_np).predict(X_np[:2]))
+    sp = SplineTransformer(n_knots=4, device="cpu").fit(df)
+    assert_allclose(sp.transform(df.iloc[:2]), SplineTransformer(n_knots=4, device="cpu").fit(X_np).transform(X_np[:2]))
+    try:
+        import torch
+    except ImportError:
+        return
+    kde_t = KernelDensityEstimator(bandwidth=0.6, backend="torch", device="cpu").fit(df)
+    assert isinstance(kde_t.samples_, torch.Tensor)
+    assert_allclose(kde_t.pdf(df.iloc[:2]).numpy(), kde.pdf(df.iloc[:2]), rtol=1e-10, atol=1e-10)
+    kr_t = KernelRegression(bandwidth=0.6, backend="torch", device="cpu").fit(df, s)
+    assert isinstance(kr_t.samples_, torch.Tensor)
+    assert_allclose(kr_t.predict(df.iloc[:2]).numpy(), kr.predict(df.iloc[:2]), rtol=1e-10, atol=1e-10)
 
 
 def test_issue231_auto_backend_from_device_strict_no_silent_fallback(monkeypatch):
-    torch = pytest.importorskip("torch")
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    with pytest.raises(RuntimeError, match="device='torch'"):
-        _kernel_common._auto_backend_from_device("torch")
+    # Runs even without Torch installed; mocks CUDA availability when Torch exists
     try:
         import cupy as cp
         monkeypatch.setattr(cp.cuda.runtime, "getDeviceCount", lambda: 0)
     except ImportError:
         pass
-    with pytest.raises(RuntimeError, match="cupy CUDA"):
-        _kernel_common._auto_backend_from_device("cuda")
+    try:
+        import torch
+        # Even if Torch CUDA IS available, explicit device='cuda' must NOT silently switch to Torch
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+        with pytest.raises(RuntimeError, match="cupy CUDA"):
+            _kernel_common._auto_backend_from_device("cuda", prefer_torch=False)
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+        with pytest.raises(RuntimeError, match="torch CUDA"):
+            _kernel_common._auto_backend_from_device("cuda", prefer_torch=True)
+    except ImportError:
+        with pytest.raises(RuntimeError, match="cupy CUDA"):
+            _kernel_common._auto_backend_from_device("cuda", prefer_torch=False)
+    with pytest.raises(RuntimeError, match="device='torch'"):
+        _kernel_common._auto_backend_from_device("torch")
 
 
-def test_issue231_global_set_device_cuda_is_strict_for_auto_estimators(monkeypatch):
-    torch = pytest.importorskip("torch")
+def test_issue231_global_set_device_cuda_is_strict_without_torch_fallback(monkeypatch):
+    """Runs on every CI matrix (with or without Torch): global set_device('cuda') never falls back."""
     monkeypatch.setattr(_device_manager, "_cupy_available", False)
-    monkeypatch.setattr(_device_manager, "_torch_available", False)
-    monkeypatch.setattr(_device_manager, "_cuda_available", False)
+    monkeypatch.setattr(_device_manager, "_torch_available", True)
+    monkeypatch.setattr(_device_manager, "_cuda_available", True)
     monkeypatch.setattr(_device_manager, "_current_device", Device.AUTO)
     try:
         import cupy as cp
@@ -649,13 +805,19 @@ def test_issue231_global_set_device_cuda_is_strict_for_auto_estimators(monkeypat
     try:
         X_np = np.linspace(-1.0, 1.0, 12)[:, None]
         y_np = np.sin(X_np[:, 0])
-        X_t = torch.tensor(X_np, dtype=torch.float64, device="cpu")
         with pytest.raises(RuntimeError, match="CuPy CUDA|cupy CUDA"):
-            SplineTransformer(n_knots=5, device="auto").fit(X_t)
+            LinearRegression(device="auto")._get_backend(backend="auto")
+        with pytest.raises(RuntimeError, match="CuPy CUDA|cupy CUDA"):
+            SplineTransformer(n_knots=5, device="auto").fit(X_np)
         with pytest.raises(RuntimeError, match="CuPy CUDA|cupy CUDA"):
             KernelRegression(bandwidth=0.5, device="auto").fit(X_np, y_np)
         with pytest.raises(RuntimeError, match="CuPy CUDA|cupy CUDA"):
             KernelDensityEstimator(bandwidth=0.5, device="auto").fit(X_np)
+        # Contradictory explicit backend/device combinations reject without requiring Torch
+        with pytest.raises(ValueError, match="requires backend="):
+            KernelRegression(bandwidth=0.5, device="cuda", backend="numpy").fit(X_np, y_np)
+        with pytest.raises(ValueError, match="incompatible with backend='cupy'"):
+            KernelRegression(bandwidth=0.5, device="cpu", backend="cupy").fit(X_np, y_np)
     finally:
         set_device("auto")
 
@@ -673,12 +835,43 @@ def test_issue231_spline_transform_stays_on_fitted_backend_and_device(monkeypatc
     assert isinstance(out_from_torch, np.ndarray)
     assert all(isinstance(k, np.ndarray) for k in sp_cpu.knots_)
 
+    # Cross-backend custom knots: Torch knots on device='cpu' and NumPy knots on Torch CPU fit
+    custom_np = np.column_stack([np.linspace(-1.0, 1.0, 4), np.linspace(-1.0, 1.0, 4)])
+    sp_custom_cpu = SplineTransformer(n_knots=4, knots=torch.tensor(custom_np), device="cpu").fit(X_np)
+    sp_custom_torch = SplineTransformer(n_knots=4, knots=custom_np, device="auto").fit(X_t)
+    assert_allclose(sp_custom_torch.transform(X_t[:2]).numpy(), sp_custom_cpu.transform(X_np[:2]), atol=1e-12)
+
     # Fitted with device="auto" on Torch CPU -> stays Torch CPU even when transforming NumPy!
     sp_torch = SplineTransformer(n_knots=4, device="auto").fit(X_t)
     assert all(isinstance(k, torch.Tensor) and k.device.type == "cpu" for k in sp_torch.knots_)
     out_from_np = sp_torch.transform(X_np[:2])
     assert isinstance(out_from_np, torch.Tensor) and out_from_np.device.type == "cpu"
     assert_allclose(out_from_np.numpy(), out_from_torch, atol=1e-12)
+
+    # 1D vector edge cases on Torch: 1-feature multi-query + wrong-length error
+    sp_1d = SplineTransformer(n_knots=4, device="auto").fit(X_t[:, :1])
+    out_1d = sp_1d.transform(torch.tensor([-0.5, 0.0, 0.5], dtype=torch.float64))
+    assert out_1d.shape == (3, sp_1d.n_features_out_)
+    with pytest.raises(ValueError, match="incompatible"):
+        sp_torch.transform(torch.tensor([0.1, 0.2, 0.3], dtype=torch.float64))
+
+
+@pytest.mark.gpu
+def test_issue231_cross_backend_gpu_conversion_no_host_roundtrip():
+    """Verify reversed CuPy -> Torch CUDA and CUDA Torch bfloat16/neg -> CuPy conversions."""
+    cp = _require_cupy_gpu()
+    torch = _require_torch_gpu()
+    X_np = np.linspace(-1.0, 1.0, 12).reshape(6, 2)
+    X_cp_rev = cp.asarray(X_np)[::-1]
+    t_ref = torch.empty((), dtype=torch.float64, device="cuda")
+    t_from_cp = _kernel_common._as_backend_float64(X_cp_rev, torch, ref_arr=t_ref)
+    assert isinstance(t_from_cp, torch.Tensor) and t_from_cp.is_cuda and t_from_cp.dtype == torch.float64
+    assert_allclose(t_from_cp.detach().cpu().numpy(), X_np[::-1], atol=1e-12)
+
+    t_neg_bf16 = -torch.tensor(X_np, dtype=torch.bfloat16, device="cuda")
+    cp_from_t = _kernel_common._as_backend_float64(t_neg_bf16, cp, ref_arr=None)
+    assert isinstance(cp_from_t, cp.ndarray) and cp_from_t.dtype == cp.float64
+    assert_allclose(cp.asnumpy(cp_from_t), t_neg_bf16.double().cpu().numpy(), atol=1e-6)
 
 
 @pytest.mark.gpu

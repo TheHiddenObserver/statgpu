@@ -50,7 +50,7 @@ print(predictions)
 
 例如，调用 `set_device("torch")` 后，即使估计器设置了 `device="auto"`，Torch CUDA 不可用时仍可能报错。需要恢复全局自动选择时请调用 `set_device("auto")`；如果只想让当前模型在 CPU 上拟合，请设置 `device="cpu"`。将全局设备设为不可用的 GPU 后端时会产生警告，并保留请求的设置。
 
-全局设置为自动选择时，`statgpu.get_device()` 依次检查 CuPy CUDA、Torch CUDA、CPU，返回可用的设备。这只是全局设置解析后的结果，并不表示每个模型都在该设备上运行。包括惩罚 GLM 在内的部分模型，只要自身的 `device` 为 `"auto"`，就可能针对某些工作量选择 CPU，即使全局设置为 GPU。需要固定硬件位置时，请在模型上显式指定设备，同时注意下文的例外。
+全局设置为自动选择时，`statgpu.get_device()` 依次检查 CuPy CUDA、Torch CUDA、CPU，返回可用的设备。这只是全局设置解析后的结果，并不表示每个模型都在该设备上运行。包括惩罚 GLM 在内的部分模型，只要自身的 `device` 为 `"auto"`，就可能针对某些工作量选择 CPU，即使全局设置为 GPU。需要固定硬件位置时，请在模型上显式指定设备，并核对下文的设备规则与输出边界。
 
 如果只有一次拟合需要更换设备，优先在模型上设置。如果临时修改全局设置，请在操作结束后恢复先前配置的策略，发生异常时也要恢复。请自行记录这一策略：`get_device()` 会把 `"auto"` 解析为具体设备，仅保存其返回值无法保留原先的 `"auto"` 策略。
 
@@ -83,7 +83,7 @@ Torch 张量查看 `.device` 与 `.is_cuda`，CuPy 数组查看 `.device`。NumP
 
 输出类型由具体方法决定。例如，`Ridge.predict(X)` 默认返回 NumPy 数组，包括在 GPU 上拟合之后。`Ridge.predict(X, return_cpu=False)` 则在已拟合模型的数值后端上返回预测：CPU 拟合返回 NumPy 数组，GPU 拟合返回 CuPy 数组或 Torch 张量。后续还要在同一 GPU 后端上继续计算时，可使用这一选项。`Ridge.coef_` 始终是 NumPy 数组，不能据此判断拟合所在设备。
 
-方法明示的 NumPy 输出转换，与上述核方法/样条例外中的 CPU 执行是两种情况。请先查看返回值说明，再判断能否用输出类型识别计算位置。
+方法明示的 NumPy 输出转换（例如 `Ridge.predict`、`KernelPCA`/`Nystroem` 的公开拟合数组或 KDE bootstrap 区间）属于输出报告边界，不代表数值计算运行在 CPU 上。请先查看返回值说明，再判断能否用输出类型识别计算位置。
 
 <a id="gpu-memory-cleanup"></a>
 

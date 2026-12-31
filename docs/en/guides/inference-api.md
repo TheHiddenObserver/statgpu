@@ -1,7 +1,7 @@
 # Inference API Reference
 
 > Language: English  
-> Last updated: 2026-10-17\
+> Last updated: 2026-12-30\
 > Module: `statgpu.inference`  
 > Switch: [Chinese](../../cn/guides/inference-api.md)
 

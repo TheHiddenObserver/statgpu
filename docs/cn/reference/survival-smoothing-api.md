@@ -207,8 +207,7 @@ GAM.summary()
 
 
 - `fit`：有限数值 `(n,p)` 或单特征 `(n,)` 的 `X`；每行一个有限响应，单列 `y` 会展平。`y=None` 不代表可省略目标拟合。返回自身。当前只使用 `X` 和 `y`；额外 `fit_params`（包括 `sample_weight`）会被忽略，不能启用加权拟合，请勿传入。
-- `predict`：接受 `(q,p)`，或按拟合特征数解释的向量；即使 GPU 拟合也返回 NumPy `(q,)`。复用节点、边界和中心化，不提供可靠外推。
-- 多特征 Torch GAM 预测请显式使用 `(q,p)`，单个点为 `(1,p)`；当前一维向量的形状检查会抛出 `TypeError`。
+- `predict`：接受 `(q,p)`，或按拟合特征数解释的向量（在 NumPy、CuPy 与 Torch 上均支持长度为 `p` 的单条多元查询向量）；即使 GPU 拟合也返回 NumPy `(q,)`。复用节点、边界和中心化，不提供可靠外推。
 - `summary`：打印并返回字典，含 `n_features`、`n_splines_per_feature`、`spline_degree`、`penalty_order`、`smoothing_parameter`、`effective_df`、`intercept`，仅自动选择时另有 `gcv_score`。
 - 拟合属性：后端 `coef_`，长度为 `1+sum(n_basis_j)`；逐特征后端节点数组 `knots_`；标量 `intercept_`、`edf_`、`lam_`；自动选择时 `gcv_score_` 为浮点数，固定 lambda 时为 `None`；`n_features_` 为整数。系数对应中心化的基函数，不是原始特征斜率。
 - 较大的有限 lambda 会使随矩阵迹缩放的稳定项收缩本不应受罚的截距及其他惩罚零空间方向。请检查训练均值是否保持，并验证原目标；有限 GCV 或预测不足以证明正确。详见[大 lambda 限制](../models/nonparametric/semiparametric.md#large-smoothing-penalties-and-the-intercept)。

@@ -1,7 +1,7 @@
 # 推断 API 参考
 
 > 语言：中文  
-> 最后更新：2026-10-17\
+> 最后更新：2026-12-30\
 > 模块：`statgpu.inference`  
 > 切换：[English](../../en/guides/inference-api.md)
 

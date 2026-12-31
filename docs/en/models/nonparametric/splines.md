@@ -204,7 +204,7 @@ The transformer supports four extrapolation rules:
 
 ### Basis computation versus response fitting
 
-These interfaces construct a basis matrix; they do not estimate response-model coefficients. B-spline evaluation is a direct recursive computation, with no regression system to solve. For `cyclic_cubic_spline_basis`, the null space of the periodicity constraint matrix is computed via SVD. `SplineTransformer` evaluates each feature with its own backend-native Cox–de Boor recurrence and explicit extrapolation semantics, subject to the device-placement limitation below. To predict responses, pass the basis matrix to a regression model as in the opening example.
+These interfaces construct a basis matrix; they do not estimate response-model coefficients. B-spline evaluation is a direct recursive computation, with no regression system to solve. For `cyclic_cubic_spline_basis`, the null space of the periodicity constraint matrix is computed via SVD. `SplineTransformer` evaluates each feature with its own backend-native Cox–de Boor recurrence and explicit extrapolation semantics, honoring explicit device placement as described below. To predict responses, pass the basis matrix to a regression model as in the opening example.
 
 ## Covariance / Inference
 
@@ -337,7 +337,7 @@ transformation step.
 | `knots` | `'uniform'` | Knot placement: `'uniform'`, `'quantile'`, or an array of shape `(n_knots, n_features)` |
 | `include_bias` | `True` | If `True`, include all basis functions (including the redundant one from partition-of-unity) |
 | `extrapolation` | `'constant'` | `'error'`, `'constant'` (clamp), `'linear'` (boundary tangent), or `'continue'` (continue the boundary polynomial piece) |
-| `device` | `'auto'` | Requested device; Torch tensor input can override it, as described above. |
+| `device` | `'auto'` | Requested device: `'cpu'` (NumPy), `'cuda'` (CuPy CUDA), `'torch'` (Torch CUDA), or `'auto'`; explicit accelerators raise if unavailable, while `'auto'` preserves native Torch/CuPy tensor placement. |
 | `n_jobs` | `None` | Shared estimator option; does not parallelize basis construction. |
 
 ## Advanced: construct basis matrices directly
@@ -468,7 +468,7 @@ Other low-level functions follow the same backend-array and matching-`xp` conven
 | Method | Description |
 |---|---|
 | `fit(X, y=None, sample_weight=None)` | Learn knot positions from training data. Returns `self`. `y` and `sample_weight` are unused; weights do not change quantile knots. |
-| `transform(X)` | Return `(n_query,n_features_out_)` basis features on the resolved backend. Check actual placement under the device exception above. |
+| `transform(X)` | Return `(n_query,n_features_out_)` basis features on the fitted backend and device. |
 | `fit_transform(X, y=None, sample_weight=None)` | Fit and transform in one step, with the same unused arguments. |
 | `predict(X)` | Alias for `transform(X)`; no response is predicted. |
 | `get_feature_names_out(input_features=None)` | Return a list of `n_features_out_` strings. Optional input names must match `n_features_in_`. |

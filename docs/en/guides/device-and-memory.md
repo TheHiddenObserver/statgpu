@@ -58,7 +58,7 @@ own conversion rules. See the [multiple-testing API](multiple-testing-combine-pv
 
 After `set_device("torch")`, for example, `device="auto"` can still raise when Torch CUDA is unavailable. Use `set_device("auto")` to restore automatic global selection, or set `device="cpu"` on the model for an explicit CPU fit. Setting an unavailable global GPU device emits a warning and retains the requested setting.
 
-With an automatic global setting, `statgpu.get_device()` reports CuPy CUDA when available, then Torch CUDA, then CPU. This reports the resolved global choice, not the device used by every model. Models with their own automatic selection, including penalized GLMs, can choose CPU for some workloads when their `device` is `"auto"`, even with a global GPU setting. Use an explicit per-model device when hardware placement matters, subject to the exceptions below.
+With an automatic global setting, `statgpu.get_device()` reports CuPy CUDA when available, then Torch CUDA, then CPU. This reports the resolved global choice, not the device used by every model. Models with their own automatic selection, including penalized GLMs, can choose CPU for some workloads when their `device` is `"auto"`, even with a global GPU setting. Use an explicit per-model device when hardware placement matters, and review the placement rules and reporting boundaries below.
 
 Prefer a per-model setting when only one fit needs a different device. If you change the global setting temporarily, restore the previously configured policy afterward, including on an error. Keep track of that policy yourself: `get_device()` resolves `"auto"` to a concrete device, so saving its result does not preserve an earlier `"auto"` policy.
 
@@ -91,7 +91,7 @@ Formula/DataFrame parsing and preparation of column information can run on CPU b
 
 Output types are method-specific. For example, `Ridge.predict(X)` returns a NumPy array by default, including after a GPU fit. `Ridge.predict(X, return_cpu=False)` returns predictions in the fitted model's numerical backend: NumPy for a CPU fit, CuPy or Torch for a GPU fit. Use this option when continuing with operations on the same GPU backend. `Ridge.coef_` remains a NumPy array and does not indicate where fitting ran.
 
-A documented conversion to NumPy at the output is different from the CPU execution described in the kernel/spline exceptions. Check the method's return-value documentation before using an output's type to infer computation placement.
+A documented conversion to NumPy at the output (such as `Ridge.predict`, `KernelPCA`/`Nystroem` fitted arrays, or KDE bootstrap intervals) is a reporting boundary rather than evidence of CPU computation. Check the method's return-value documentation before using an output's type to infer computation placement.
 
 ## GPU memory cleanup
 

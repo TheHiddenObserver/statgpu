@@ -7,7 +7,7 @@ from typing import Any, Union
 
 import numpy as np
 
-from statgpu.backends._utils import _cupy_asarray_on_device, _require_real_array
+from statgpu.backends._utils import _cupy_asarray_on_device, _cupy_dev, _require_real_array
 
 from statgpu.backends import (
     _get_torch_device_str,
@@ -189,26 +189,39 @@ def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
     _require_real_array(values, name)
     xp_name = getattr(xp, "__name__", "")
     if xp_name == "numpy":
-        if hasattr(values, "get"):
+        if _cupy_dev(values) is not None:
             values = values.get()
         elif _torch_dev(values) is not None:
             values = values.detach().resolve_conj().resolve_neg().cpu().double().numpy()
         return np.asarray(values, dtype=np.float64)
     if xp_name == "torch":
-        if isinstance(values, np.ndarray):
-            # Torch does not support wrapping a reversed NumPy view. Copy only
-            # caller-provided host storage, never native accelerator arrays.
-            if any(stride < 0 for stride in values.strides):
-                values = values.copy()
-        elif hasattr(values, "get"):
+        if _cupy_dev(values) is not None:
             from statgpu.backends._utils import _cupy_to_torch_dlpack
             target = _torch_dev(ref_arr)
-            tensor = _cupy_to_torch_dlpack(
-                values, device=str(target) if target is not None else None
-            )
+            with values.device:
+                import cupy as cp
+                contig = cp.ascontiguousarray(values)
+                tensor = _cupy_to_torch_dlpack(
+                    contig, device=str(target) if target is not None else None
+                )
             if tensor is not None:
                 return tensor.to(dtype=xp.float64)
-            values = values.get()
+            if target is None or target.type == "cpu":
+                values = values.get()
+            else:
+                raise RuntimeError(
+                    "Failed to convert CuPy array to Torch CUDA via DLPack without host copy"
+                )
+        elif (
+            _torch_dev(values) is None
+            and getattr(type(values), "__module__", "").startswith("pandas.")
+            and hasattr(values, "to_numpy")
+        ):
+            values = values.to_numpy(dtype=np.float64)
+        if isinstance(values, np.ndarray) and any(stride < 0 for stride in values.strides):
+            # Torch does not support wrapping a reversed NumPy view. Copy only
+            # caller-provided host storage, never native accelerator arrays.
+            values = values.copy()
     if xp_name == "cupy":
         source_device = _torch_dev(values)
         if source_device is not None:
@@ -217,14 +230,28 @@ def _as_backend_float64(values, xp, *, ref_arr=None, name="array"):
                 # only host tensors, resolving logical views and NumPy-unsupported
                 # dtypes (e.g. bfloat16) without moving accelerator data to CPU.
                 values = values.detach().resolve_conj().resolve_neg().double().numpy()
-            else:
+            elif source_device.type == "cuda":
                 from statgpu.backends._utils import _torch_to_cupy_dlpack
+                values = values.detach().resolve_conj().resolve_neg().double()
                 arr = _torch_to_cupy_dlpack(values)
                 if arr is not None:
                     values = arr
                 else:
-                    values = values.detach().resolve_conj().resolve_neg().cpu().double().numpy()
+                    # GPU-only conversion via __cuda_array_interface__ on the
+                    # tensor's own CUDA device; never roundtrip through host CPU.
+                    dev_id = 0 if source_device.index is None else int(source_device.index)
+                    values = _cupy_asarray_on_device(values, dev_id, dtype=xp.float64)
+            # Other non-CPU Torch devices (e.g. meta) pass directly to xp.asarray
+            # without calling .cpu(), .numpy(), or __array__.
+        elif (
+            _cupy_dev(values) is None
+            and getattr(type(values), "__module__", "").startswith("pandas.")
+            and hasattr(values, "to_numpy")
+        ):
+            values = values.to_numpy(dtype=np.float64)
         target = getattr(getattr(ref_arr, "device", None), "id", None)
+        if target is None and _cupy_dev(values) is not None:
+            target = int(values.device.id)
         if target is not None:
             return _cupy_asarray_on_device(values, target, dtype=xp.float64)
         # A Torch input can also be the training reference. Do not pass that

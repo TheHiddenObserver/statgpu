@@ -365,7 +365,7 @@ class TorchSpecialFunctions:
                 except Exception:
                     pass  # fall through to integral fallback
             return self._betainc_integral(af, bf, self._as_tensor(x))
-        # Non-scalar a or b — grouped LUT lookup (avoids element-wise Chebyshev integral)
+        # Non-scalar a or b — grouped LUT lookup (avoids element-wise scalar CF calls)
         try:
             return self._betainc_batch(a, b, x)
         except Exception:
@@ -394,7 +394,7 @@ class TorchSpecialFunctions:
         t = self._torch
         xt = self._as_tensor(x) if not isinstance(x, t.Tensor) else x.to(dtype=t.float64)
         af, bf = float(a), float(b)
-        if not (af > 0.0 and bf > 0.0):
+        if not (math.isfinite(af) and math.isfinite(bf) and af > 0.0 and bf > 0.0):
             return t.full_like(xt, float("nan"))
         if xt.numel() == 0:
             return xt.clone()
@@ -565,6 +565,11 @@ class TorchSpecialFunctions:
         fpmin_t = t.tensor(1e-300, dtype=t.float64, device=device)
 
         interior = (yt > 0.0) & (yt < 1.0)
+        if not bool(t.any(interior)):
+            out = t.where(yt <= 0.0, zero_t, half_t)
+            out = t.where(yt >= 1.0, one_t, out)
+            return t.where(t.isnan(yt), nan_t, out)
+
         y_work = t.where(interior, yt, half_t)
         log_beta = math.lgamma(af) + math.lgamma(bf) - math.lgamma(af + bf)
 
@@ -577,12 +582,13 @@ class TorchSpecialFunctions:
             val = self._betainc_integral(af, bf, x)
             diff = val - y_work
 
-            lo = t.where(diff < 0.0, x, lo)
-            hi = t.where(diff > 0.0, x, hi)
+            lo = t.where(interior & (diff < 0.0), x, lo)
+            hi = t.where(interior & (diff > 0.0), x, hi)
 
             scale_y = t.maximum(t.minimum(y_work, one_t - y_work), fpmin_t)
             converged = (
-                (t.abs(diff) <= 1e-14 * scale_y)
+                (~interior)
+                | (t.abs(diff) <= 1e-14 * scale_y)
                 | ((hi - lo) <= 1e-13 * t.maximum(t.minimum(x, one_t - x), fpmin_t))
             )
             if bool(t.all(converged)):
@@ -597,18 +603,48 @@ class TorchSpecialFunctions:
             deriv = t.exp(t.clamp(log_deriv, -700.0, 700.0))
             x_newton = x - diff / deriv
 
-            # Geometric bisection when a bracket spans orders of magnitude near 0 or 1.
+            # Fallback step inside strictly open (lo, hi):
+            # 1) Geometric bisection via sqrt(lo) * sqrt(hi) (avoids lo*hi underflow)
+            # 2) Power-law tail step when lo==0 (a<1 concave lower tail) or hi==1 (b<1 upper tail)
+            # 3) Standard midpoint otherwise.
             x_bisect = 0.5 * (lo + hi)
             near_zero = (lo > 0.0) & (hi > 100.0 * lo)
-            x_bisect = t.where(near_zero, t.sqrt(t.clamp(lo * hi, min=1e-320)), x_bisect)
-            one_m_hi = one_t - hi
-            one_m_lo = one_t - lo
+            x_geo_lo = t.sqrt(t.clamp(lo, min=0.0)) * t.sqrt(t.clamp(hi, min=0.0))
+            use_geo_lo = near_zero & (x_geo_lo > lo) & (x_geo_lo < hi)
+            x_bisect = t.where(use_geo_lo, x_geo_lo, x_bisect)
+
+            one_m_hi = t.clamp(one_t - hi, min=0.0)
+            one_m_lo = t.clamp(one_t - lo, min=0.0)
             near_one = (~near_zero) & (one_m_hi > 0.0) & (one_m_lo > 100.0 * one_m_hi)
-            x_bisect = t.where(
-                near_one,
-                one_t - t.sqrt(t.clamp(one_m_lo * one_m_hi, min=1e-320)),
-                x_bisect,
+            x_geo_hi = one_t - t.sqrt(one_m_lo) * t.sqrt(one_m_hi)
+            use_geo_hi = near_one & (x_geo_hi > lo) & (x_geo_hi < hi)
+            x_bisect = t.where(use_geo_hi, x_geo_hi, x_bisect)
+
+            log_x_tail = (
+                t.log(t.clamp(x, min=1e-300))
+                + (t.log(t.clamp(y_work, min=1e-300)) - t.log(t.maximum(val, fpmin_t))) / af
             )
+            x_tail_lo = t.exp(t.clamp(log_x_tail, min=-700.0, max=0.0))
+            use_tail_lo = (lo == 0.0) & (diff > 0.0) & t.isfinite(x_tail_lo) & (x_tail_lo > lo) & (x_tail_lo < hi)
+            x_bisect = t.where(use_tail_lo, x_tail_lo, x_bisect)
+
+            log_1m_x_tail = (
+                t.log1p(-t.clamp(x, max=1.0 - 1e-16))
+                + (
+                    t.log1p(-t.clamp(y_work, max=1.0 - 1e-16))
+                    - t.log(t.maximum(one_t - val, fpmin_t))
+                )
+                / bf
+            )
+            x_tail_hi = one_t - t.exp(t.clamp(log_1m_x_tail, min=-700.0, max=0.0))
+            use_tail_hi = (
+                (hi == 1.0)
+                & (diff < 0.0)
+                & t.isfinite(x_tail_hi)
+                & (x_tail_hi > lo)
+                & (x_tail_hi < hi)
+            )
+            x_bisect = t.where(use_tail_hi, x_tail_hi, x_bisect)
 
             use_newton = t.isfinite(x_newton) & (x_newton > lo) & (x_newton < hi)
             x_next = t.where(use_newton, x_newton, x_bisect)
@@ -623,7 +659,7 @@ class TorchSpecialFunctions:
         t = self._torch
         af, bf = float(a), float(b)
         yt = self._as_tensor(y)
-        if not (af > 0.0 and bf > 0.0):
+        if not (math.isfinite(af) and math.isfinite(bf) and af > 0.0 and bf > 0.0):
             return t.full_like(yt, float("nan"))
         if yt.numel() == 0:
             return yt.clone()
@@ -654,8 +690,8 @@ class TorchSpecialFunctions:
         """Inverse regularized incomplete beta via bracketed Newton-bisection."""
         t = self._torch
         af, bf = float(a), float(b)
-        yt = self._as_tensor(y) if not isinstance(y, t.Tensor) else y.to(dtype=t.float64)
-        if not (af > 0.0 and bf > 0.0):
+        yt = self._as_tensor(y)
+        if not (math.isfinite(af) and math.isfinite(bf) and af > 0.0 and bf > 0.0):
             return t.full_like(yt, float("nan"))
         if yt.numel() == 0:
             return yt.clone()
@@ -814,6 +850,11 @@ class TorchSpecialFunctions:
         # torch.where requires boolean condition tensor
         if isinstance(cond, t.Tensor) and cond.dtype != t.bool:
             cond = cond.to(dtype=t.bool)
+        if not isinstance(x, t.Tensor) and not isinstance(y, t.Tensor):
+            if not (isinstance(x, (bool, np.bool_)) and isinstance(y, (bool, np.bool_))):
+                device = cond.device if isinstance(cond, t.Tensor) else self._device
+                x = t.tensor(x, dtype=t.float64, device=device)
+                y = t.tensor(y, dtype=t.float64, device=device)
         return t.where(cond, x, y)
 
     def as_float64(self, x):
@@ -1649,7 +1690,7 @@ class BetaDistributionBase:
         if not (a_f > 0.0 and b_f > 0.0 and scale_f > 0.0):
             return sf.where(x_f * 0 + 1, float("nan"), float("nan"))
         y = (x_f - float(loc)) / scale_f
-        y_safe = sf.clip(y, 1e-300, 1.0 - 1e-300)
+        y_safe = sf.clip(y, 1e-300, 1.0 - 1e-16)
         betaln = sf.gammaln(a_f) + sf.gammaln(b_f) - sf.gammaln(a_f + b_f)
         logpdf = (a_f - 1.0) * sf.log(y_safe) + (b_f - 1.0) * sf.log1p(-y_safe) - betaln - sf.log(scale_f)
         in_support = (y > 0.0) & (y < 1.0)

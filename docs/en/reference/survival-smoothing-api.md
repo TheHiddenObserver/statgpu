@@ -209,8 +209,7 @@ GAM.summary()
 
 
 - `fit`: finite numeric `(n,p)` or single-feature `(n,)` `X`; one finite response per row. A one-column `y` is flattened. `y=None` is not a usable missing-target fit. Returns `self`. Only `X` and `y` are used: additional `fit_params`, including `sample_weight`, are currently ignored and do not enable weighted fitting. Do not pass them.
-- `predict`: `(q,p)`, or a vector interpreted according to fitted feature count; returns a NumPy `(q,)` even after GPU fitting. Reuses knots, boundaries, and centering. It does not offer reliable extrapolation.
-- For multi-feature Torch GAM prediction, use explicit `(q,p)` queries, including `(1,p)` for one point; the current vector shape check raises `TypeError`.
+- `predict`: `(q,p)`, or a vector interpreted according to fitted feature count (including a length-`p` single-row query vector across NumPy, CuPy, and Torch); returns a NumPy `(q,)` even after GPU fitting. Reuses knots, boundaries, and centering. It does not offer reliable extrapolation.
 - `summary`: prints and returns a dictionary with `n_features`, `n_splines_per_feature`, `spline_degree`, `penalty_order`, `smoothing_parameter`, `effective_df`, `intercept`, and, only after automatic selection, `gcv_score`.
 - Fitted fields: backend-native `coef_` of length `1+sum(n_basis_j)` and per-feature `knots_`; scalar `intercept_`, `edf_`, `lam_`; `gcv_score_` is a float for automatic selection and `None` for fixed lambda; `n_features_` is an integer. Coefficients describe centered basis functions, not raw-feature slopes.
 - Large finite lambda can make trace-scaled stabilization shrink the intended unpenalized intercept and other penalty-nullspace directions. Check training-mean preservation and validate the original objective; finite GCV/predictions are insufficient. See the [large-lambda limitation](../models/nonparametric/semiparametric.md#large-smoothing-penalties-and-the-intercept).

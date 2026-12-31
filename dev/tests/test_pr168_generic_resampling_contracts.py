@@ -93,7 +93,7 @@ def test_unequal_cluster_row_counts_match_complete_seeded_draws(use_estimator):
     assert result.metadata['variable_sample_size'] is True
 
 
-def test_unequal_cluster_forced_vectorization_requires_one_dimensional_mean_hint():
+def test_unequal_cluster_forced_vectorization_requires_single_array_mean_hint():
     values = np.arange(6.)
     labels = np.repeat(np.arange(3), [1, 2, 3])
     options = dict(clusters=labels, strategy='cluster', n_resamples=17,

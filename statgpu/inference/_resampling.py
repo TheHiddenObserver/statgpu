@@ -907,8 +907,16 @@ def _group_validated_labels(
 ):
     """Validate grouping labels for missingness and full row coverage."""
     labels = _validate_cluster_labels_before_cast(labels, label_name=label_name)
-    labels_arr = backend.asarray(labels).reshape(-1)
-    if int(labels_arr.shape[0]) != n:
+    labels_raw = backend.asarray(labels)
+    if labels_raw.ndim == 1:
+        if int(labels_raw.shape[0]) != n:
+            raise ValueError(length_error)
+        labels_arr = labels_raw
+    elif labels_raw.ndim == 2 and int(labels_raw.shape[1]) == 1:
+        if int(labels_raw.shape[0]) != n:
+            raise ValueError(length_error)
+        labels_arr = labels_raw.reshape(-1)
+    else:
         raise ValueError(length_error)
     if backend_name == "numpy" and labels_arr.dtype.kind == "O":
         # Also cover generic host array-likes that only reveal their
@@ -1218,10 +1226,14 @@ def bootstrap_statistic(
 
     arrays_xp = [backend.asarray(a) for a in arrays]
     n = _ensure_same_first_dim(arrays_xp)
-    if strata is not None and backend.asarray(strata).shape[0] != n:
-        raise ValueError("strata must have the same length as arrays")
-    if clusters is not None and backend.asarray(clusters).shape[0] != n:
-        raise ValueError("clusters must have the same length as arrays")
+    if strata is not None:
+        strata_raw = backend.asarray(strata)
+        if strata_raw.ndim == 0 or int(strata_raw.shape[0]) != n:
+            raise ValueError("strata must have the same length as arrays")
+    if clusters is not None:
+        clusters_raw = backend.asarray(clusters)
+        if clusters_raw.ndim == 0 or int(clusters_raw.shape[0]) != n:
+            raise ValueError("clusters must have the same length as arrays")
 
     observed_value = _coerce_sample_value(statistic(*arrays_xp), backend)
     observed = _to_float_scalar(observed_value)

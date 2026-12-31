@@ -128,7 +128,7 @@ p 值是原假设成立时的尾概率，不是原假设为真的概率。这里
 
 ## 计算密度前先检查缺失观测
 
-分布参数和观测值需要分别检查。全部原生 PDF 与 PMF 方法（包括 `uniform`、`expon`、`chi2`、`gamma`、`beta`、`f`、`weibull_min`、`lognorm`、`poisson` 与 `binom`）都会把 `NaN` 观测值保留为 `NaN`，不会将其转为 `0.0`。在计算似然或汇总密度前仍应先拒绝或妥善处理缺失观测，不要随意用某个数值替换 `NaN`。
+分布参数和观测值需要分别检查。在未发布源码中，全部原生 PDF 与 PMF 方法（包括 `uniform`、`expon`、`chi2`、`gamma`、`beta`、`f`、`weibull_min`、`lognorm`、`poisson` 与 `binom`）都会把 `NaN` 观测值保留为 `NaN`，不会将其转为 `0.0`（已发布的 0.3.0 在上述十个方法上可能返回 `0.0`）。在计算似然或汇总密度前仍应先拒绝或妥善处理缺失观测，不要随意用某个数值替换 `NaN`。
 
 ```python
 # Example: validate_density_inputs
@@ -273,7 +273,7 @@ print("Quantiles:", np.round(reference_values, 6))
 
 ### Torch 小形状参数的备用算法行为
 
-Torch 缺少原生不完全 beta 函数时，标量备用算法采用 float64 正则化连分式，并在逆函数中采用逐元素区间保护的 Newton-二分修正。该实现消除了奇异端点数值积分误差，在 `use_lut=True` 与 `use_lut=False` 两种模式下均能准确计算小于 1 的正形状参数（如 `beta(0.5, 0.5)`、`t(df=1)`、`f(dfn=1, dfd=10)`）对应的概率与分位数。处理极端尾部时仍建议核对参考结果：
+在未发布源码中，Torch 缺少原生不完全 beta 函数时，标量 `use_lut=False` 前向备用路径采用 float64 正则化连分式（消除了奇异端点梯形积分误差），而 `use_lut=True` 保留前向 SciPy 查找表；逆分位数（`ppf`/`isf`）在 `use_lut=True` 与 `use_lut=False` 两种模式下均使用连分式与逐元素区间保护的 Newton-二分修正，准确处理小于 1 的正形状参数（如 `beta(0.5, 0.5)`、`t(df=1)`、`f(dfn=1, dfd=10)`）。已发布的 0.3.0 仍使用奇异端点积分并会导致失真，0.3.0 用户应显式改用 NumPy/SciPy；处理极端尾部时仍建议核对参考结果：
 
 ```python
 # Example: small_shape_quantiles

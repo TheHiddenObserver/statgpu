@@ -1,8 +1,8 @@
 """Independent S1-S6 documentation regressions for the fourth PR168 review.
 
-All numerical checks here run on CPU. Strict xfails retain the unresolved kernel
-regression and spline routing defects. Kernel-feature placement is a regression
-contract now; its availability-only mock does not establish physical CUDA parity.
+All numerical checks here run on CPU. Kernel regression, spline, and
+kernel-feature placement are regression contracts now; availability-only
+mocks do not establish physical CUDA parity.
 """
 
 import inspect

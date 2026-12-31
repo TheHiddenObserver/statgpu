@@ -1,7 +1,7 @@
 # 估计器共享 API
 
 > 语言：中文  
-> 最后更新：2026-10-17  
+> 最后更新：2026-12-30  
 > 切换：[English](../../en/reference/estimator-api.md)
 
 本页说明继承自 `BaseEstimator` 的方法。类上有这些方法，不代表相应模型一定提供系数 p 值或缓存训练数组。模型覆盖的方法及其拟合结果以模型专属参考为准。这些辅助方法不会自动重拟合模型、判断重采样方案是否科学合理，也不会自动修正变量选择的不确定性。
@@ -74,7 +74,7 @@ model.bootstrap_statistic(
 
 **整群抽样方式。** 若原始数据包含 G 个不同群组，每次 `cluster` 重采样都会独立、有放回地抽取 G 个群组，并拼接所选群组的全部行，保留组内行顺序和不同数组间的对应关系，不截断或填充群组。不等大小群组产生不同的重采样行数，回调逐次接收样本，不作批量试调用；等大小群组仍采用稠密批量抽样。元数据包含 `resampling_unit="cluster"`、整数 `n_clusters=G` 与 `clusters_per_resample=G`，以及表示原始群组大小是否不同的布尔值 `variable_sample_size`。`n_samples` 仍表示原始行数，`samples` 则每次只保存一个标量统计量。
 
-可运行的数值标签验证方法与缺失标签限制见[标签验证](../guides/inference-api.md#validate-resampling-labels-before-calling)。不要把身份不明且未必相关的观测归入一个人为群组。
+可运行的数值标签验证方法与标签校验规则见[标签验证](../guides/inference-api.md#validate-resampling-labels-before-calling)。不要把身份不明且未必相关的观测归入一个人为群组。
 
 **移动块的具体抽样方式。** `strategy="block"` 令
 `b=min(block_size, n)`，从 `0, ..., n-b` 中独立、有放回地抽取
