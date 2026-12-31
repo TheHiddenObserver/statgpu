@@ -746,13 +746,16 @@ def test_issue217_kernel_ridge_pandas_series_sample_weight():
         with pytest.raises(ValueError, match="alphas"):
             KernelRidgeCV(alphas=bad_alphas, cv=2, device="cpu").fit(X, y)
 
-    # Non-callable .get attribute must not be treated as CuPy array
+    # pandas and Mapping objects are excluded from CuPy-style .get() dispatch,
+    # while broken .get attributes still raise TypeError per repo contract.
     from types import SimpleNamespace
     from statgpu.backends._utils import _is_cupy_like
 
-    non_cupy = SimpleNamespace(get=42)
-    assert _is_cupy_like(non_cupy) is False
-    assert _to_numpy(non_cupy).item() is non_cupy
+    assert _is_cupy_like(pd.Series(w_np)) is False
+    assert _is_cupy_like(pd.DataFrame(X)) is False
+    assert _is_cupy_like({"a": 1}) is False
+    with pytest.raises(TypeError):
+        _to_numpy(SimpleNamespace(get=42))
 
     # pandas DataFrame / Series inputs must never mis-dispatch to NDFrame.get()
     est = KernelRidge(alpha=0.5, gamma=0.5, device="cpu").fit(

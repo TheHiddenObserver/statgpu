@@ -126,9 +126,15 @@ def _cupy_asarray_on_device(value, target_device: int, dtype=None):
 
 
 def _is_cupy_like(value: Any) -> bool:
-    """Return True if *value* exposes a CuPy-style 0-arg ``.get()`` method."""
+    """Return True if *value* exposes a non-pandas, non-mapping ``.get`` attribute.
+
+    Preserves statgpu's established duck-typing contract (``hasattr(x, "get")``)
+    so broken ``.get`` attributes fail loudly with ``TypeError`` rather than
+    silently falling back, while excluding pandas NDFrames and ``Mapping``
+    objects whose ``.get(key)`` is a lookup method rather than a CuPy transfer.
+    """
     return (
-        callable(getattr(value, "get", None))
+        hasattr(value, "get")
         and not _is_pandas_object(value)
         and not isinstance(value, Mapping)
     )
