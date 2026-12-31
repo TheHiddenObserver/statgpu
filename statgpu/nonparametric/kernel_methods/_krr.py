@@ -5,6 +5,7 @@ Kernel Ridge Regression with GPU acceleration.
 from __future__ import annotations
 
 from contextlib import nullcontext
+import numbers
 from typing import Optional, Union
 
 import numpy as np
@@ -19,7 +20,11 @@ from statgpu.backends import (
     xp_eye,
     xp_zeros,
 )
-from statgpu.backends._utils import _cupy_dev, _require_real_array
+from statgpu.backends._utils import (
+    _cupy_asarray_on_device,
+    _cupy_dev,
+    _require_real_array,
+)
 
 from statgpu.nonparametric.kernel_methods._kernels import pairwise_kernels
 
@@ -55,58 +60,88 @@ def _collect_kernel_params(kernel, gamma, degree, coef0, kernel_params):
     return params
 
 
+_INVALID_WEIGHT_SCALAR_TYPES = (
+    bool,
+    np.bool_,
+    str,
+    bytes,
+    bytearray,
+    memoryview,
+    complex,
+    np.complexfloating,
+)
+
+
+def _sequence_contains_invalid_weight_elem(value) -> bool:
+    """Recursively inspect plain Python sequences before NumPy type promotion."""
+    if isinstance(value, _INVALID_WEIGHT_SCALAR_TYPES):
+        return True
+    if isinstance(value, (list, tuple)):
+        return any(_sequence_contains_invalid_weight_elem(item) for item in value)
+    return False
+
+
+def _is_valid_object_weight_elem(elem) -> bool:
+    if isinstance(elem, _INVALID_WEIGHT_SCALAR_TYPES):
+        return False
+    return isinstance(elem, (int, float, np.integer, np.floating, numbers.Real))
+
+
 def _is_invalid_weight_dtype(value) -> bool:
-    if isinstance(value, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
+    if isinstance(value, _INVALID_WEIGHT_SCALAR_TYPES):
         return True
     dtype = getattr(value, "dtype", None)
     if dtype is not None:
         kind = getattr(dtype, "kind", None)
         if kind is not None:
-            if kind in ("b", "U", "S", "c"):
-                return True
+            if kind in ("i", "u", "f"):
+                return False
             if kind == "O":
-                for elem in np.asarray(value).ravel():
-                    if isinstance(
-                        elem,
-                        (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating),
-                    ):
-                        return True
-            return False
+                return any(
+                    not _is_valid_object_weight_elem(elem)
+                    for elem in np.asarray(value).ravel()
+                )
+            return True
         dtype_str = str(dtype).lower()
         return "bool" in dtype_str or "complex" in dtype_str
     if _cupy_dev(value) is not None or _torch_dev(value) is not None:
         return False
+    if isinstance(value, (list, tuple)) and _sequence_contains_invalid_weight_elem(value):
+        return True
     try:
         arr = np.asarray(value)
     except Exception:
         return False
-    if arr.dtype.kind in ("b", "U", "S", "c"):
-        return True
+    if arr.dtype.kind in ("i", "u", "f"):
+        return False
     if arr.dtype.kind == "O":
-        for elem in arr.ravel():
-            if isinstance(
-                elem,
-                (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating),
-            ):
-                return True
-    return False
+        return any(not _is_valid_object_weight_elem(elem) for elem in arr.ravel())
+    return True
 
 
-def _align_to_reference_device(arr, ref_arr, xp, backend_name: str):
-    """Ensure ``arr`` resides on the exact same device as ``ref_arr``."""
+def _align_to_reference_device(arr, ref_arr, xp, backend_name: str, dtype=None):
+    """Ensure ``arr`` resides on the exact same device (and optional dtype) as ``ref_arr``."""
     if backend_name == "torch":
         ref_dev = getattr(ref_arr, "device", None)
-        arr_dev = getattr(arr, "device", None)
-        if ref_dev is not None and arr_dev is not None and arr_dev != ref_dev:
-            return arr.to(device=ref_dev)
+        if ref_dev is not None:
+            if dtype is not None:
+                return arr.to(device=ref_dev, dtype=dtype)
+            if getattr(arr, "device", None) != ref_dev:
+                return arr.to(device=ref_dev)
+            return arr
+        if dtype is not None:
+            return xp_astype(arr, dtype, xp)
         return arr
     if backend_name == "cupy":
         ref_dev = getattr(ref_arr, "device", None)
-        arr_dev = getattr(arr, "device", None)
-        if ref_dev is not None and arr_dev is not None and int(arr_dev.id) != int(ref_dev.id):
-            with ref_dev:
-                return xp.asarray(arr, dtype=arr.dtype)
+        if ref_dev is not None:
+            target_dtype = dtype if dtype is not None else getattr(arr, "dtype", None)
+            return _cupy_asarray_on_device(arr, int(ref_dev.id), dtype=target_dtype)
+        if dtype is not None:
+            return xp_astype(arr, dtype, xp)
         return arr
+    if dtype is not None:
+        return xp_astype(arr, dtype, xp)
     return arr
 
 
@@ -160,25 +195,40 @@ def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn, ref_
     _require_real_array(sample_weight, "sample_weight")
     try:
         w_raw = to_array_fn(sample_weight)
-        if _is_invalid_weight_dtype(w_raw):
-            raise ValueError("sample_weight must be a 1D finite non-negative numeric array")
-        _require_real_array(w_raw, "sample_weight")
-        w = xp_astype(w_raw, xp.float64, xp)
     except (TypeError, ValueError) as exc:
         raise ValueError(
             "sample_weight must be a 1D finite non-negative numeric array"
         ) from exc
+    if _is_invalid_weight_dtype(w_raw):
+        raise ValueError("sample_weight must be a 1D finite non-negative numeric array")
+    _require_real_array(w_raw, "sample_weight")
+    # Align cross-device GPU arrays before casting so CuPy never runs .astype()
+    # on a non-current device and genuine device errors are never masked.
     if ref_arr is not None:
-        w = _align_to_reference_device(w, ref_arr, xp, backend_name)
-    if getattr(w, "ndim", None) != 1 or int(w.shape[0]) != int(n_samples):
-        raise ValueError(f"sample_weight must be one-dimensional with length {n_samples}")
-    if not bool(_to_float_scalar(xp.all(xp.isfinite(w)))):
-        raise ValueError("sample_weight must contain only finite values")
-    if bool(_to_float_scalar(xp.any(w < 0.0))):
-        raise ValueError("sample_weight must be non-negative")
-    total = _to_float_scalar(xp.sum(w))
-    if not np.isfinite(total) or total <= 0.0:
-        raise ValueError("sample_weight must have a finite positive sum")
+        w_aligned = _align_to_reference_device(w_raw, ref_arr, xp, backend_name)
+    else:
+        w_aligned = w_raw
+    ctx = _device_context(ref_arr, backend_name) if ref_arr is not None else nullcontext()
+    with ctx:
+        try:
+            w = xp_astype(w_aligned, xp.float64, xp)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "sample_weight must be a 1D finite non-negative numeric array"
+            ) from exc
+        if getattr(w, "ndim", None) != 1 or int(w.shape[0]) != int(n_samples):
+            raise ValueError(f"sample_weight must be one-dimensional with length {n_samples}")
+        if not bool(_to_float_scalar(xp.all(xp.isfinite(w)))):
+            raise ValueError("sample_weight must contain only finite values")
+        if bool(_to_float_scalar(xp.any(w < 0.0))):
+            raise ValueError("sample_weight must be non-negative")
+        if xp is np:
+            with np.errstate(over="ignore"):
+                total = _to_float_scalar(xp.sum(w))
+        else:
+            total = _to_float_scalar(xp.sum(w))
+        if not np.isfinite(total) or total <= 0.0:
+            raise ValueError("sample_weight must have a finite positive sum")
     return w
 
 
@@ -299,15 +349,16 @@ class KernelRidge(BaseEstimator):
         xp = backend.xp
         to_array = lambda arr: self._to_array(arr, backend=backend.name)
 
-        X_arr = xp_astype(to_array(X), xp.float64, xp)
-        if X_arr.ndim == 1:
-            X_arr = X_arr.reshape(-1, 1)
-        if X_arr.ndim != 2 or X_arr.shape[0] == 0 or X_arr.shape[1] == 0:
-            raise ValueError("X must be a non-empty two-dimensional array")
+        X_raw = to_array(X)
+        with _device_context(X_raw, backend.name):
+            X_arr = xp_astype(X_raw, xp.float64, xp)
+            if X_arr.ndim == 1:
+                X_arr = X_arr.reshape(-1, 1)
+            if X_arr.ndim != 2 or X_arr.shape[0] == 0 or X_arr.shape[1] == 0:
+                raise ValueError("X must be a non-empty two-dimensional array")
 
-        with _device_context(X_arr, backend.name):
             y_arr = _align_to_reference_device(
-                xp_astype(to_array(y), xp.float64, xp), X_arr, xp, backend.name
+                to_array(y), X_arr, xp, backend.name, dtype=xp.float64
             )
             if y_arr.ndim == 1:
                 y_arr = y_arr.reshape(-1, 1)
@@ -332,13 +383,16 @@ class KernelRidge(BaseEstimator):
                 )
 
             kernel_params = self._get_kernel_params()
-            K = pairwise_kernels(X_arr, X_arr, metric=self.kernel, xp=xp, **kernel_params)
+            K = xp_astype(
+                pairwise_kernels(X_arr, X_arr, metric=self.kernel, xp=xp, **kernel_params),
+                xp.float64,
+                xp,
+            )
 
             if w_arr is None:
-                K_solve = xp_astype(K, xp.float64, xp)
-                eye = xp_eye(n_samples, K_solve.dtype, xp, K_solve)
-                K_reg = K_solve + alpha * eye
-                diagonal_scale = _to_float_scalar(xp.max(xp.abs(xp.diag(K_solve))))
+                eye = xp_eye(n_samples, K.dtype, xp, K)
+                K_reg = K + alpha * eye
+                diagonal_scale = _to_float_scalar(xp.max(xp.abs(xp.diag(K))))
                 dual_coef = _solve_with_jitter(K_reg, y_arr, diagonal_scale, eye, xp)
             else:
                 active = w_arr > 0.0
@@ -375,43 +429,57 @@ class KernelRidge(BaseEstimator):
         """
         self._check_is_fitted()
         xp = self._xp
+        backend_name = self._backend.name
 
-        X_arr = xp_astype(self._to_array(X), xp.float64, xp)
-        if X_arr.ndim == 1:
-            X_arr = X_arr.reshape(-1, 1)
-        if X_arr.ndim != 2 or X_arr.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X must have {self.n_features_in_} features; got "
-                f"{X_arr.shape[1] if X_arr.ndim == 2 else 'invalid shape'}"
+        with _device_context(self.X_fit_, backend_name):
+            X_raw = self._to_array(X, backend=backend_name)
+            X_arr = _align_to_reference_device(
+                X_raw, self.X_fit_, xp, backend_name, dtype=xp.float64
             )
-        kernel_params = self._get_kernel_params()
-        K_test = pairwise_kernels(X_arr, self.X_fit_, metric=self.kernel, xp=xp, **kernel_params)
+            if X_arr.ndim == 1:
+                X_arr = X_arr.reshape(-1, 1)
+            if X_arr.ndim != 2 or X_arr.shape[1] != self.n_features_in_:
+                raise ValueError(
+                    f"X must have {self.n_features_in_} features; got "
+                    f"{X_arr.shape[1] if X_arr.ndim == 2 else 'invalid shape'}"
+                )
+            kernel_params = self._get_kernel_params()
+            K_test = xp_astype(
+                pairwise_kernels(X_arr, self.X_fit_, metric=self.kernel, xp=xp, **kernel_params),
+                xp.float64,
+                xp,
+            )
 
-        y_pred = K_test @ self.dual_coef_
-        # Flatten if single target
-        if y_pred.ndim == 2 and y_pred.shape[1] == 1:
-            y_pred = y_pred.ravel()
-        return y_pred
+            y_pred = K_test @ self.dual_coef_
+            # Flatten if single target
+            if y_pred.ndim == 2 and y_pred.shape[1] == 1:
+                y_pred = y_pred.ravel()
+            return y_pred
 
     def score(self, X, y):
         """Return uniform-average multi-output R-squared."""
         self._check_is_fitted()
         xp = self._xp
+        backend_name = self._backend.name
 
-        y_pred = self.predict(X)
-        y_arr = xp_astype(self._to_array(y), xp.float64, xp)
-        if y_arr.ndim == 1:
-            y_arr = y_arr.reshape(-1, 1)
-        if y_pred.ndim == 1:
-            y_pred = y_pred.reshape(-1, 1)
-        if y_arr.shape != y_pred.shape:
-            raise ValueError(
-                f"y has shape {tuple(y_arr.shape)} but predictions have shape "
-                f"{tuple(y_pred.shape)}"
+        with _device_context(self.X_fit_, backend_name):
+            y_pred = self.predict(X)
+            y_raw = self._to_array(y, backend=backend_name)
+            y_arr = _align_to_reference_device(
+                y_raw, self.X_fit_, xp, backend_name, dtype=xp.float64
             )
+            if y_arr.ndim == 1:
+                y_arr = y_arr.reshape(-1, 1)
+            if y_pred.ndim == 1:
+                y_pred = y_pred.reshape(-1, 1)
+            if y_arr.shape != y_pred.shape:
+                raise ValueError(
+                    f"y has shape {tuple(y_arr.shape)} but predictions have shape "
+                    f"{tuple(y_pred.shape)}"
+                )
 
-        ss_res = xp.sum((y_arr - y_pred) ** 2, axis=0)
-        ss_tot = xp.sum((y_arr - xp.mean(y_arr, axis=0)) ** 2, axis=0)
+            ss_res = xp.sum((y_arr - y_pred) ** 2, axis=0)
+            ss_tot = xp.sum((y_arr - xp.mean(y_arr, axis=0)) ** 2, axis=0)
         ss_res_np = np.asarray(_to_numpy(ss_res), dtype=np.float64)
         ss_tot_np = np.asarray(_to_numpy(ss_tot), dtype=np.float64)
         scores = np.empty_like(ss_res_np)

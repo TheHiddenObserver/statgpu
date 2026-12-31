@@ -141,10 +141,15 @@ def _validate_feature_report(params, bse, pvalues, conf_int):
 
 def _validate_debiased_covariance_runtime(model):
     """Defense-in-depth guard: nodewise debiased inference is nonrobust only."""
-    from statgpu.linear_model._gaussian_inference import validate_cov_type
+    from statgpu.linear_model._gaussian_inference import (
+        validate_cov_type,
+        validate_hac_maxlags,
+    )
 
     cov_type = validate_cov_type(getattr(model, "cov_type", "nonrobust"))
     hac_maxlags = getattr(model, "hac_maxlags", getattr(model, "_hac_maxlags", None))
+    if hac_maxlags is not None:
+        validate_hac_maxlags(hac_maxlags)
     if cov_type != "nonrobust":
         raise NotImplementedError(
             f"Debiased inference currently supports cov_type='nonrobust' only "

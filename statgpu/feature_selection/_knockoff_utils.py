@@ -323,7 +323,8 @@ def _random_permutation_inds(length: int, random_state: Optional[int]):
 
 
 def _validate_q(q: float) -> float:
-    if isinstance(q, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
+    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
+    if isinstance(q, rejected):
         raise ValueError("q must be finite and strictly between 0 and 1")
     ndim = getattr(q, "ndim", None)
     if ndim is not None:
@@ -342,11 +343,11 @@ def _validate_q(q: float) -> float:
             q = q.item()
         except Exception as exc:
             raise ValueError("q must be finite and strictly between 0 and 1") from exc
-        if isinstance(q, (bool, np.bool_, str, bytes, complex)):
+        if isinstance(q, rejected):
             raise ValueError("q must be finite and strictly between 0 and 1")
     try:
         q_f = float(q)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("q must be finite and strictly between 0 and 1") from exc
     if not np.isfinite(q_f) or q_f <= 0.0 or q_f >= 1.0:
         raise ValueError("q must be finite and strictly between 0 and 1")

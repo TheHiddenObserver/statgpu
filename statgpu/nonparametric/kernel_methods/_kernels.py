@@ -380,6 +380,8 @@ def chi2_kernel(X, Y=None, gamma=1.0, xp=None):
         raise ValueError("chi2_kernel requires non-negative input features")
 
     if xp is np:
+        if float(gamma) == 0.0:
+            return _chi2_kernel_numpy_fallback(X, Y, gamma=0.0)
         try:
             from sklearn.metrics.pairwise import chi2_kernel as _sk_chi2
             return _sk_chi2(X, Y, gamma=gamma)

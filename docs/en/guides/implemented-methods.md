@@ -1,6 +1,6 @@
 # Implemented Methods
 
-> Last updated: 2026-10-08  
+> Last updated: 2026-12-31  
 > Switch: [Chinese](../../cn/guides/implemented-methods.md)
 
 This page is the public inventory of models, functions, and major solver families available in statgpu. Detailed mathematics, inference scope, and compatibility rules live on the linked model and guide pages.

@@ -117,7 +117,8 @@ def _normalize_combine_method(method: str) -> str:
 
 
 def _validate_alpha(alpha: float) -> float:
-    if isinstance(alpha, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
+    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
+    if isinstance(alpha, rejected):
         raise ValueError("alpha must be finite and in (0, 1)")
     ndim = getattr(alpha, "ndim", None)
     if ndim is not None:
@@ -136,11 +137,11 @@ def _validate_alpha(alpha: float) -> float:
             alpha = alpha.item()
         except Exception as exc:
             raise ValueError("alpha must be finite and in (0, 1)") from exc
-        if isinstance(alpha, (bool, np.bool_, str, bytes, complex)):
+        if isinstance(alpha, rejected):
             raise ValueError("alpha must be finite and in (0, 1)")
     try:
         alpha_f = float(alpha)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("alpha must be finite and in (0, 1)") from exc
     if not math.isfinite(alpha_f) or alpha_f <= 0.0 or alpha_f >= 1.0:
         raise ValueError("alpha must be finite and in (0, 1)")

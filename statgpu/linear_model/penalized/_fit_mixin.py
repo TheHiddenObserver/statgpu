@@ -1269,7 +1269,8 @@ class _PenalizedFitMixin:
                         _converged = True
                         break
 
-        self.converged_ = bool(_converged)
+        if pen.name in ("l1", "elasticnet", "en"):
+            self.converged_ = bool(_converged)
         if _use_kkt and not _converged:
             warnings.warn(
                 f"{type(self).__name__} did not satisfy KKT stopping tolerance "

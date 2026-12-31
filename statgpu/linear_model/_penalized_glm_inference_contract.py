@@ -595,6 +595,10 @@ def _gaussian_residual_bootstrap(self, X, y):
             compute_inference=False,
             inference_method="auto",
         )
+        if hasattr(self, "admm_rho") or hasattr(self, "_admm_rho"):
+            rho = getattr(self, "admm_rho", getattr(self, "_admm_rho", 1.0))
+            refit.admm_rho = rho
+            refit._admm_rho = rho
         refit.fit(X_np, y_star)
         boot_params[b, :] = np.asarray(refit._params, dtype=float)
 

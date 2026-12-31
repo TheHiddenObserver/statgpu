@@ -37,7 +37,8 @@ __all__ = ["admm_solver"]
 
 def _validate_admm_rho(value, name: str = "admm_rho") -> float:
     """Validate that an ADMM penalty parameter is a finite positive float."""
-    if isinstance(value, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
+    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
+    if isinstance(value, rejected):
         raise ValueError(f"{name} must be a finite positive float, got {value!r}")
     ndim = getattr(value, "ndim", None)
     if ndim is not None:
@@ -56,11 +57,11 @@ def _validate_admm_rho(value, name: str = "admm_rho") -> float:
             value = value.item()
         except Exception as exc:
             raise ValueError(f"{name} must be a finite positive float, got {value!r}") from exc
-        if isinstance(value, (bool, np.bool_, str, bytes, complex)):
+        if isinstance(value, rejected):
             raise ValueError(f"{name} must be a finite positive float, got {value!r}")
     try:
         rho_f = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{name} must be a finite positive float, got {value!r}") from exc
     if not math.isfinite(rho_f) or rho_f <= 0.0:
         raise ValueError(f"{name} must be finite and > 0, got {value!r}")

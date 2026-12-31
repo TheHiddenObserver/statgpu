@@ -202,15 +202,16 @@ class KernelRidgeCV(BaseEstimator):
         xp = backend.xp
         to_array = lambda arr: self._to_array(arr, backend=backend.name)
 
-        X_arr = xp_astype(to_array(X), xp.float64, xp)
-        if X_arr.ndim == 1:
-            X_arr = X_arr.reshape(-1, 1)
-        if X_arr.ndim != 2 or X_arr.shape[0] == 0 or X_arr.shape[1] == 0:
-            raise ValueError("X must be a non-empty two-dimensional array")
+        X_raw = to_array(X)
+        with _device_context(X_raw, backend.name):
+            X_arr = xp_astype(X_raw, xp.float64, xp)
+            if X_arr.ndim == 1:
+                X_arr = X_arr.reshape(-1, 1)
+            if X_arr.ndim != 2 or X_arr.shape[0] == 0 or X_arr.shape[1] == 0:
+                raise ValueError("X must be a non-empty two-dimensional array")
 
-        with _device_context(X_arr, backend.name):
             y_arr = _align_to_reference_device(
-                xp_astype(to_array(y), xp.float64, xp), X_arr, xp, backend.name
+                to_array(y), X_arr, xp, backend.name, dtype=xp.float64
             )
             if y_arr.ndim == 1:
                 y_arr = y_arr.reshape(-1, 1)

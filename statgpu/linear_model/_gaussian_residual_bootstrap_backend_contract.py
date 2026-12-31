@@ -112,7 +112,12 @@ def _make_child_refit(owner, *, backend: str) -> PenalizedLinearRegression:
     )
     if backend == "numpy":
         kwargs["cpu_solver"] = getattr(owner, "cpu_solver", "fista")
-    return PenalizedLinearRegression(**kwargs)
+    child = PenalizedLinearRegression(**kwargs)
+    if hasattr(owner, "admm_rho") or hasattr(owner, "_admm_rho"):
+        rho = _bootstrap_owner_value(owner, "admm_rho", "_admm_rho", 1.0)
+        child.admm_rho = rho
+        child._admm_rho = rho
+    return child
 
 
 def _backend_index(schedule_row: np.ndarray, backend: str, resid):

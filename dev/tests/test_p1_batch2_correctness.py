@@ -63,6 +63,17 @@ from statgpu.solvers import admm_solver
 
 REQUIRE_PHYSICAL_GPU = os.environ.get("STATGPU_REQUIRE_PHYSICAL_GPU") == "1"
 
+class _ZeroDimItemWrapper:
+    ndim = 0
+    dtype = None
+
+    def __init__(self, payload):
+        self._payload = payload
+
+    def item(self):
+        return self._payload
+
+
 _INVALID_UNIT_INTERVAL = [
     pytest.param(np.nan, id="nan"),
     pytest.param(float("nan"), id="py-nan"),
@@ -83,6 +94,9 @@ _INVALID_UNIT_INTERVAL = [
     pytest.param("0.5", id="str-num"),
     pytest.param(np.array("0.5"), id="np-0d-str"),
     pytest.param(bytearray(b"0.5"), id="bytearray-num"),
+    pytest.param(_ZeroDimItemWrapper(bytearray(b"0.5")), id="0d-bytearray-item"),
+    pytest.param(_ZeroDimItemWrapper(memoryview(b"0.5")), id="0d-memoryview-item"),
+    pytest.param(10**400, id="huge-int-overflow"),
     pytest.param(0.5 + 0j, id="complex"),
     pytest.param(None, id="none"),
 ]
@@ -579,6 +593,10 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         ["1.0", "2.0", "3.0", "4.0"],
         [{"a": 1}] * 4,
         np.array([1.0 + 0j, 1.0, 1.0, 1.0]),
+        np.array(["2020-01-01", "2020-01-02", "2020-01-03", "2020-01-04"], dtype="datetime64[D]"),
+        np.array([1, 2, 3, 4], dtype="timedelta64[D]"),
+        [True, 1.0, 1.0, 1.0],
+        (False, 1.0, 1.0, 1.0),
         np.ones((4, 1)),
         np.ones(3),
         np.array([1.0, np.nan, 1.0, 1.0]),
@@ -588,12 +606,15 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         np.array([1e308, 1e308, 1.0, 1.0]),
     ]
     for bad_w in invalid_weights:
-        with pytest.raises(ValueError):
-            model.fit(X, y, sample_weight=bad_w)
+        with warnings.catch_warnings(record=True) as caught_w:
+            warnings.simplefilter("always")
+            with pytest.raises(ValueError):
+                model.fit(X, y, sample_weight=bad_w)
+        assert not [w for w in caught_w if issubclass(w.category, RuntimeWarning)]
         assert_allclose(model.dual_coef_, dual_before, rtol=0, atol=0)
         assert_allclose(model.predict(X), pred_before, rtol=0, atol=0)
 
-    # Custom float32 callable kernel keeps float64 weighted dual_coef_ without truncation
+    # Custom float32 callable kernel keeps float64 dual_coef_ and predict/score cleanly
     def float32_rbf(A, B):
         diff = A[:, None, :] - B[None, :, :]
         return np.exp(-0.5 * np.sum(diff ** 2, axis=2)).astype(np.float32)
@@ -602,6 +623,9 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         X, y, sample_weight=np.array([1.0, 2.0, 0.0, 1.5])
     )
     assert m_f32.dual_coef_.dtype == np.float64 and np.isfinite(m_f32.dual_coef_).all()
+    pred_f32 = m_f32.predict(X)
+    assert pred_f32.dtype == np.float64 and np.isfinite(pred_f32).all()
+    assert np.isfinite(m_f32.score(X, y))
 
     # Singular weighted alpha=0.0 triggers jitter escalation cleanly on CPU
     X_dup = np.array([[0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [2.0, 3.0]])
@@ -610,6 +634,52 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         X_dup, y_dup, sample_weight=np.array([1.0, 2.0, 1.5, 0.0])
     )
     assert np.isfinite(m_sing.dual_coef_).all() and m_sing.dual_coef_[3, 0] == 0.0
+
+
+def test_issue217_float32_callable_kernel_predict_torch_cpu(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from statgpu.backends import get_backend
+
+    X = torch.tensor([[0.0, 1.0], [1.0, 0.0], [2.0, 1.0], [3.0, 2.0]], dtype=torch.float64)
+    y = torch.tensor([1.0, 2.0, 1.5, 3.0], dtype=torch.float64)
+    w = torch.tensor([1.0, 2.0, 0.0, 1.5], dtype=torch.float64)
+
+    def float32_torch_rbf(A, B, xp=None):
+        diff = A[:, None, :] - B[None, :, :]
+        return torch.exp(-0.5 * torch.sum(diff ** 2, dim=2)).to(torch.float32)
+
+    m = KernelRidge(alpha=0.5, kernel=float32_torch_rbf, device="cpu")
+    monkeypatch.setattr(m, "_get_backend", lambda: get_backend("torch", device="cpu"))
+    m.fit(X, y, sample_weight=w)
+    assert m.dual_coef_.dtype == torch.float64 and torch.isfinite(m.dual_coef_).all()
+    pred = m.predict(X)
+    assert pred.dtype == torch.float64 and torch.isfinite(pred).all()
+    assert np.isfinite(m.score(X, y))
+
+
+def test_issue217_krr_aligns_device_before_float64_cast(monkeypatch):
+    from statgpu.nonparametric.kernel_methods import _krr
+
+    events = []
+
+    def spy_align(arr, ref_arr, xp, backend_name, dtype=None):
+        events.append(("align", dtype))
+        return _krr.xp_astype(arr, dtype, xp) if dtype is not None else arr
+
+    orig_astype = _krr.xp_astype
+
+    def spy_astype(arr, dtype, xp):
+        events.append(("astype",))
+        return orig_astype(arr, dtype, xp)
+
+    monkeypatch.setattr(_krr, "_align_to_reference_device", spy_align)
+    monkeypatch.setattr(_krr, "xp_astype", spy_astype)
+
+    w = _krr._validate_sample_weight(
+        [1.0, 2.0, 3.0], 3, np, np.asarray, ref_arr=np.zeros((3, 1)), backend_name="numpy"
+    )
+    assert w.dtype == np.float64
+    assert events[0][0] == "align" and events[1][0] == "astype"
 
 
 @pytest.mark.parametrize("multi_output", [False, True])
@@ -787,6 +857,48 @@ def test_issue217_weighted_kernel_ridge_and_cv_gpu_parity(device):
     _assert_gpu_array(gpu_cv.dual_coef_, device)
     assert_allclose(_to_numpy(gpu_cv.dual_coef_), cpu_cv.dual_coef_, rtol=1e-8, atol=1e-9)
 
+    # Single-output 1D y, automatic alphas=None, huge zero-weight validation row, and constant y on GPU
+    y_1d = y[:, 0]
+    cpu_cv1 = KernelRidgeCV(alphas=None, gamma=0.5, cv=3, random_state=4, device="cpu").fit(
+        X, y_1d, sample_weight=w
+    )
+    gpu_cv1 = KernelRidgeCV(alphas=None, gamma=0.5, cv=3, random_state=4, device=device).fit(
+        X, y_1d, sample_weight=to_dev(w)
+    )
+    assert gpu_cv1.alpha_ == pytest.approx(cpu_cv1.alpha_, rel=1e-6)
+    _assert_gpu_array(gpu_cv1.dual_coef_, device)
+    assert_allclose(_to_numpy(gpu_cv1.dual_coef_), cpu_cv1.dual_coef_, rtol=1e-7, atol=1e-8)
+
+    y_huge = y_1d.copy()
+    y_huge[3] = 1e200
+    gpu_huge = KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=3, random_state=4, device=device).fit(
+        X, y_huge, sample_weight=to_dev(w)
+    )
+    assert np.isfinite(gpu_huge.cv_results_["mean_mse"]).all()
+    assert np.isfinite(gpu_huge.best_score_)
+    assert _to_numpy(gpu_huge.dual_coef_)[3, 0] == 0.0
+
+    y_const = np.full(len(X), 2.5)
+    gpu_const = KernelRidgeCV(alphas=[0.1, 1.0], gamma=0.5, cv=3, random_state=4, device=device).fit(
+        X, y_const, sample_weight=to_dev(w)
+    )
+    assert np.isfinite(gpu_const.cv_results_["r2_table"]).all()
+    assert np.isfinite(gpu_const.best_score_)
+
+    # Custom float32 callable kernel works through both fit and predict/score on GPU
+    def float32_gpu_rbf(A, B, xp=None):
+        diff = A[:, None, :] - B[None, :, :]
+        out = xp.exp(-0.5 * xp.sum(diff ** 2, axis=2))
+        return out.to(xp.float32) if device == "torch" else out.astype(xp.float32)
+
+    gpu_f32 = KernelRidge(alpha=0.5, kernel=float32_gpu_rbf, device=device).fit(
+        X, y_1d, sample_weight=to_dev(w)
+    )
+    pred_f32 = gpu_f32.predict(X)
+    _assert_gpu_array(pred_f32, device)
+    assert np.isfinite(_to_numpy(pred_f32)).all()
+    assert np.isfinite(gpu_f32.score(X, y_1d))
+
 
 # =============================================================================
 # Issue #219: Constructor gamma for chi2 / chi-squared in KernelRidge & CV
@@ -817,6 +929,8 @@ def test_issue219_chi2_gamma_forwarding_and_precedence(cls, metric):
     assert_allclose(override.dual_coef_, by_dict.dual_coef_, rtol=1e-11, atol=1e-12)
 
     # 3. gamma=0.0 overrides kernel_params['gamma'], and mixed-case/whitespace names work
+    K_zero = pairwise_kernels(X, X, metric=metric, xp=np, gamma=0.0)
+    assert_allclose(K_zero, np.ones((len(X), len(X)), dtype=np.float64), rtol=0, atol=1e-12)
     zero_ctor = cls(gamma=0.0, kernel_params={"gamma": 2.0}, **base).fit(X, y)
     zero_dict = cls(gamma=None, kernel_params={"gamma": 0.0}, **base).fit(X, y)
     assert_allclose(zero_ctor.dual_coef_, zero_dict.dual_coef_, rtol=1e-11, atol=1e-12)
@@ -1068,7 +1182,11 @@ def test_issue233_gpu_fista_kkt_stopping(device):
     [
         0, 0.0, -1.0, np.nan, np.inf, -np.inf,
         True, False, np.bool_(True), np.array(True), np.array([True]),
-        "1.0", np.array("1.0"), np.array([1.0]), bytearray(b"1.0"), 1.0 + 0j,
+        "1.0", np.array("1.0"), np.array([1.0]), bytearray(b"1.0"),
+        _ZeroDimItemWrapper(bytearray(b"1.0")),
+        _ZeroDimItemWrapper(memoryview(b"1.0")),
+        10**400,
+        1.0 + 0j,
     ],
 )
 def test_issue234_invalid_admm_rho_rejected_everywhere(bad_rho):
@@ -1138,6 +1256,64 @@ def test_issue234_admm_rho_forwarded_and_reaches_optimum(monkeypatch, rho):
     lcv.fit(X, y)
     assert seen_rhos[-1] == rho
     assert _kkt_residual(X, y, lcv.coef_, lcv.intercept_, lcv.alpha_, 1.0) < 1e-6
+
+
+def test_issue234_bootstrap_child_refits_preserve_admm_rho(monkeypatch):
+    from statgpu import solvers
+
+    rng = np.random.default_rng(2345)
+    X = rng.normal(size=(40, 3))
+    y = 0.5 + X @ np.array([1.2, -0.6, 0.0]) + rng.normal(scale=0.3, size=40)
+
+    seen_rhos = []
+    orig_admm = solvers.admm_solver
+
+    def spy_admm(*args, **kwargs):
+        seen_rhos.append(kwargs.get("rho"))
+        return orig_admm(*args, **kwargs)
+
+    monkeypatch.setattr(solvers, "admm_solver", spy_admm)
+    Lasso(
+        alpha=0.1,
+        solver="admm",
+        admm_rho=5.0,
+        compute_inference=True,
+        inference_method="bootstrap",
+        n_bootstrap=3,
+        bootstrap_random_state=1,
+        device="cpu",
+    ).fit(X, y)
+    assert seen_rhos == [5.0, 5.0, 5.0, 5.0]
+
+
+def test_issue233_l2_fista_does_not_publish_converged():
+    from statgpu import Ridge
+
+    rng = np.random.default_rng(2339)
+    X = rng.normal(size=(30, 3))
+    y = rng.normal(size=30)
+    r_fista = Ridge(alpha=0.5, solver="fista", device="cpu", compute_inference=False).fit(X, y)
+    assert not hasattr(r_fista, "converged_")
+    p_l2 = PenalizedLinearRegression(
+        penalty="l2", alpha=0.5, solver="fista", device="cpu", compute_inference=False
+    ).fit(X, y)
+    assert not hasattr(p_l2, "converged_")
+
+
+def test_issue180_debiased_runtime_guard_validates_hac_maxlags_first():
+    from types import SimpleNamespace
+    from statgpu.linear_model._nodewise_alpha_contract import (
+        _validate_debiased_covariance_runtime,
+    )
+
+    with pytest.raises(ValueError, match="hac_maxlags"):
+        _validate_debiased_covariance_runtime(
+            SimpleNamespace(cov_type="nonrobust", hac_maxlags=-1)
+        )
+    with pytest.raises(NotImplementedError, match="hac_maxlags"):
+        _validate_debiased_covariance_runtime(
+            SimpleNamespace(cov_type="nonrobust", hac_maxlags=2)
+        )
 
 
 @pytest.mark.gpu

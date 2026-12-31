@@ -716,7 +716,8 @@ class KDEBootstrapResult:
 
 
 def _validate_confidence_level(confidence_level: float) -> float:
-    if isinstance(confidence_level, (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)):
+    rejected = (bool, np.bool_, str, bytes, bytearray, memoryview, complex, np.complexfloating)
+    if isinstance(confidence_level, rejected):
         raise ValueError("confidence_level must be finite and in (0, 1)")
     ndim = getattr(confidence_level, "ndim", None)
     if ndim is not None:
@@ -735,11 +736,11 @@ def _validate_confidence_level(confidence_level: float) -> float:
             confidence_level = confidence_level.item()
         except Exception as exc:
             raise ValueError("confidence_level must be finite and in (0, 1)") from exc
-        if isinstance(confidence_level, (bool, np.bool_, str, bytes, complex)):
+        if isinstance(confidence_level, rejected):
             raise ValueError("confidence_level must be finite and in (0, 1)")
     try:
         level = float(confidence_level)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("confidence_level must be finite and in (0, 1)") from exc
     if not np.isfinite(level) or level <= 0.0 or level >= 1.0:
         raise ValueError("confidence_level must be finite and in (0, 1)")
