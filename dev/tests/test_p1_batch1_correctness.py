@@ -310,14 +310,18 @@ def test_issue201_extreme_small_shape_tail_quantiles_no_bracket_escape(use_lut):
         rtol=1e-9, atol=0.0,
     )
     # Non-trivial small-b upper-tail tests checking 1 - x directly and strict interiority
-    for q_val, b_val in [(0.5, 0.05), (0.99, 0.2)]:
+    for q_val, b_val in [(0.5, 0.05), (0.99, 0.2), (0.8, 0.05)]:
         got = float(beta_dist.ppf(q_val, a=1.0, b=b_val))
         ref = float(stats.beta.ppf(q_val, 1.0, b_val))
+        assert got < 1.0
         # Near x=1, 1.0 - x is bounded below by float64 ULP around 1.0 (~1.1e-16).
         assert_allclose(1.0 - got, 1.0 - ref, rtol=1e-8, atol=1e-15)
-    got_interior = float(beta_dist.ppf(0.9, a=1.0, b=0.05))
-    assert got_interior < 1.0
-    assert_allclose(got_interior, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
+    # At q=0.9, exact 1 - x = 1e-20 rounds to 1.0 in float64 (SciPy LUT may return 1.0),
+    # while use_lut=False must terminate cleanly at nextafter(1.0, 0.0) < 1.0 without stalling.
+    got_09 = float(beta_dist.ppf(0.9, a=1.0, b=0.05))
+    if not use_lut:
+        assert got_09 < 1.0
+    assert_allclose(got_09, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
 
     assert_allclose(
         beta_dist.ppf(1e-8, a=0.2, b=3.5).numpy(),
@@ -369,8 +373,13 @@ def test_issue201_torch_cuda_ordinary_and_small_shape_tails(use_lut):
     q_half = torch.tensor([0.5], dtype=torch.float64, device="cuda")
     got_half = float(beta_dist.ppf(q_half, a=1.0, b=0.05).detach().cpu().item())
     assert_allclose(1.0 - got_half, 1.0 - float(stats.beta.ppf(0.5, 1.0, 0.05)), rtol=1e-8, atol=1e-15)
+    got_08 = float(beta_dist.ppf(torch.tensor([0.8], dtype=torch.float64, device="cuda"), a=1.0, b=0.05).detach().cpu().item())
+    assert got_08 < 1.0
+    assert_allclose(1.0 - got_08, 1.0 - float(stats.beta.ppf(0.8, 1.0, 0.05)), rtol=1e-8, atol=1e-15)
     got_09 = float(beta_dist.ppf(torch.tensor([0.9], dtype=torch.float64, device="cuda"), a=1.0, b=0.05).detach().cpu().item())
-    assert got_09 < 1.0
+    if not use_lut:
+        assert got_09 < 1.0
+    assert_allclose(got_09, stats.beta.ppf(0.9, 1.0, 0.05), rtol=1e-12, atol=0.0)
 
     for df in (30.0, 100.0, 1000.0):
         out_t = t_dist.ppf(torch.tensor([0.9995], dtype=torch.float64, device="cuda"), df=df)
