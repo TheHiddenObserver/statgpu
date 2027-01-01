@@ -205,7 +205,7 @@ def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn, ref_
     if _is_pandas_object(sw_input) and hasattr(sw_input, "to_numpy"):
         try:
             sw_input = sw_input.to_numpy(dtype=np.float64, na_value=np.nan)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 "sample_weight must be a 1D finite non-negative numeric array"
             ) from exc

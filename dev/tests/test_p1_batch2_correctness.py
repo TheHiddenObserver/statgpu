@@ -724,6 +724,7 @@ def test_issue217_kernel_ridge_pandas_series_sample_weight():
         pd.Series([1.0, 2.0] * (len(X) // 2), dtype="category"),
         pd.Series(pd.date_range("2020-01-01", periods=len(X))),
         pd.Series([1.0, pd.NA] + [1.0] * (len(X) - 2), dtype="Float64"),
+        pd.Series([10**400] + [1] * (len(X) - 1), dtype=object),
     ]
     for bad_s in bad_series:
         with pytest.raises(ValueError):
@@ -1429,6 +1430,22 @@ def test_issue233_lassocv_rejects_invalid_max_iter_and_lipschitz_before_cv(monke
     m_rho_mut.admm_rho = -5.0
     with pytest.raises(ValueError, match="admm_rho"):
         m_rho_mut.fit(X, y)
+
+
+def test_issue233_elasticnet_cv_constant_and_zero_folds_succeed():
+    from statgpu import ElasticNetCV
+
+    rng = np.random.default_rng(2338)
+    y = rng.normal(size=20)
+    m_const = ElasticNetCV(
+        l1_ratio=[0.5], alphas=[0.1, 1.0], cv=2, fit_intercept=True, device="cpu"
+    ).fit(np.ones((20, 3)), y)
+    assert_allclose(m_const.coef_, np.zeros(3), rtol=0, atol=1e-12)
+
+    m_zero = ElasticNetCV(
+        l1_ratio=[0.5], alphas=[0.1, 1.0], cv=2, fit_intercept=False, device="cpu"
+    ).fit(np.zeros((20, 3)), y)
+    assert_allclose(m_zero.coef_, np.zeros(3), rtol=0, atol=1e-12)
 
 
 @pytest.mark.gpu

@@ -470,7 +470,11 @@ def _select_elasticnet_params_cv(
                         tol=tol,
                         fit_intercept=fit_intercept,
                         device='cpu',
-                        lipschitz_L=L_fold,
+                        lipschitz_L=(
+                            L_fold
+                            if np.isfinite(L_fold) and L_fold > 0.0
+                            else None
+                        ),
                     )
 
                     model.fit(X_train, y_train, initial_coef=prev_coef)
