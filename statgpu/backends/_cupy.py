@@ -5,7 +5,7 @@ CuPy GPU backend.
 import numpy as np
 
 from statgpu.backends._base import BackendBase
-from statgpu.backends._utils import _torch_to_cupy_dlpack
+from statgpu.backends._utils import _is_cupy_like, _torch_to_cupy_dlpack
 
 
 class CuPyBackend(BackendBase):
@@ -40,7 +40,7 @@ class CuPyBackend(BackendBase):
         if isinstance(x, cp.ndarray):
             return cp.asnumpy(x)
         # Fallback for numpy or other array-likes
-        if hasattr(x, "get"):
+        if _is_cupy_like(x):
             return x.get()
         return np.asarray(x)
 

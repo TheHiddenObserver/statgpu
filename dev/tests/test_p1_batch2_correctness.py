@@ -610,6 +610,7 @@ def test_issue217_kernel_ridge_invalid_weights_rejected_before_mutation():
         np.array([1.0, -0.1, 1.0, 1.0]),
         np.zeros(4),
         np.array([1e308, 1e308, 1.0, 1.0]),
+        [10**400, 1.0, 1.0, 1.0],
     ]
     for bad_w in invalid_weights:
         with warnings.catch_warnings(record=True) as caught_w:
@@ -742,6 +743,7 @@ def test_issue217_kernel_ridge_pandas_series_sample_weight():
         True,
         ["0.1", "1.0"],
         np.ma.masked_array([0.1, 1.0], mask=[False, True]),
+        [10**400, 1.0],
     ):
         with pytest.raises(ValueError, match="alphas"):
             KernelRidgeCV(alphas=bad_alphas, cv=2, device="cpu").fit(X, y)
@@ -772,6 +774,9 @@ def test_issue217_kernel_ridge_pandas_series_sample_weight():
 def test_issue217_pandas_to_torch_cpu():
     torch = pytest.importorskip("torch")
     pd = pytest.importorskip("pandas")
+    from statgpu.backends import TorchBackend
+    from statgpu.backends._gpu_inference_torch import to_numpy_from_torch, to_torch_from_numpy
+
     est = KernelRidge(device="cpu")
     df = pd.DataFrame({"a": [1.0, 2.0], "b": [3.0, 4.0]})
     s = pd.Series([0.5, 1.5])
@@ -779,6 +784,16 @@ def test_issue217_pandas_to_torch_cpu():
     t_s = est._to_torch(s, device="cpu")
     assert isinstance(t_df, torch.Tensor) and tuple(t_df.shape) == (2, 2)
     assert isinstance(t_s, torch.Tensor) and tuple(t_s.shape) == (2,)
+
+    tb = TorchBackend(device="cpu")
+    assert isinstance(tb.asarray(s), torch.Tensor) and tuple(tb.asarray(s).shape) == (2,)
+    assert_allclose(tb.to_numpy(s), np.array([0.5, 1.5]), rtol=0, atol=0)
+    assert isinstance(to_torch_from_numpy(s, device="cpu"), torch.Tensor)
+    assert_allclose(to_numpy_from_torch(s), np.array([0.5, 1.5]), rtol=0, atol=0)
+
+    rej_t, adj_t = adjust_pvalues(pd.Series([0.01, 0.2]), backend="torch")
+    assert isinstance(adj_t, torch.Tensor) and tuple(adj_t.shape) == (2,)
+    assert isinstance(rej_t, torch.Tensor) and tuple(rej_t.shape) == (2,)
 
 
 @pytest.mark.parametrize("multi_output", [False, True])

@@ -8,6 +8,7 @@ All statistical computations run on GPU via Torch.
 import numpy as np
 
 from statgpu.backends import _get_torch_device_str as _get_torch_device
+from statgpu.backends._utils import _is_cupy_like
 
 
 def _import_torch():
@@ -356,7 +357,7 @@ def to_numpy_from_torch(x):
         return x.detach().numpy()
 
     # Handle non-tensor inputs
-    if hasattr(x, 'get'):  # CuPy array
+    if _is_cupy_like(x):  # CuPy array
         return x.get()
     return np.asarray(x)
 
@@ -384,7 +385,7 @@ def to_torch_from_numpy(x, device=None, dtype=None):
         device = _get_torch_device()
 
     # Handle CuPy arrays
-    if hasattr(x, 'get'):
+    if _is_cupy_like(x):
         x = x.get()
 
     # Handle Torch tensors

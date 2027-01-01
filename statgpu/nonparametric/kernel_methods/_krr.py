@@ -211,7 +211,7 @@ def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn, ref_
             ) from exc
     try:
         w_raw = to_array_fn(sw_input)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(
             "sample_weight must be a 1D finite non-negative numeric array"
         ) from exc
@@ -228,7 +228,7 @@ def _validate_sample_weight(sample_weight, n_samples: int, xp, to_array_fn, ref_
     with ctx:
         try:
             w = xp_astype(w_aligned, xp.float64, xp)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 "sample_weight must be a 1D finite non-negative numeric array"
             ) from exc

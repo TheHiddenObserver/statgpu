@@ -270,7 +270,7 @@ class KernelRidgeCV(BaseEstimator):
                     )
                 try:
                     alphas_np = np.asarray(_to_numpy(alphas_np), dtype=np.float64).ravel()
-                except (TypeError, ValueError) as exc:
+                except (TypeError, ValueError, OverflowError) as exc:
                     raise ValueError(
                         "alphas must be a non-empty finite non-negative array"
                     ) from exc
