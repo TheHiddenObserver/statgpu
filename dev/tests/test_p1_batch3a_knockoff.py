@@ -593,11 +593,14 @@ class TestIssue211ContentKeyedCaches:
         assert _array_content_token(np.ma.array([1.0, 2.0], mask=[False, True])) is None
         assert _array_content_token(np.array(["a", "b"], dtype=object)) is None
 
-        # Structured dtypes bypass caching cleanly instead of colliding on void width.
+        # Structured, opaque void, and NumPy 2 StringDType bypass caching cleanly.
         s1 = np.zeros(1, dtype=[("a", "<i4"), ("b", "<f8")])
         s2 = np.zeros(1, dtype=[("a", "<f8"), ("b", "<i4")])
         assert _array_content_token(s1) is None
         assert _array_content_token(s2) is None
+        assert _array_content_token(np.zeros(2, dtype="V8")) is None
+        if hasattr(np, "dtypes") and hasattr(np.dtypes, "StringDType"):
+            assert _array_content_token(np.array(["a", "b"], dtype=np.dtypes.StringDType())) is None
 
         # Custom class with __module__ = None must not crash MRO detection.
         NoModuleType = type("NoModuleList", (list,), {"__module__": None})
@@ -992,9 +995,11 @@ class TestIssue211ContentKeyedCaches:
         y_d1 = FakeCupyArray(y_np, dev1)
         assert dev_state["current"] == 0
 
-        # check_finite must enter dev1 context.
+        # check_finite and _asarray_on_target must enter dev1 context directly.
         check_finite(X_d1, name="X")
         assert dev_state["current"] == 0 and dev_state["entries"] >= 1
+        direct_arr = kutils._asarray_on_target(np.ones((2, 2)), fake_cp, dev1, dtype=fake_cp.float64)
+        assert isinstance(direct_arr, FakeCupyArray) and dev_state["current"] == 0
 
         # Fixed-X filter (standardize + build + corr_diff + xp.where) on non-current device 1.
         res_fx = fixed_x_knockoff_filter(

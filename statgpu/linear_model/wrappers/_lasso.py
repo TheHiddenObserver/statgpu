@@ -1236,7 +1236,7 @@ def _fit_lasso_single_alpha_fast(
         # CuPy GPU path
         import cupy as cp
 
-        cupy_dev = _cupy_dev(X)
+        cupy_dev = _cupy_dev(X) or _cupy_dev(y) or _cupy_dev(sample_weight)
         dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
         with dev_ctx:
             if cupy_dev is not None:

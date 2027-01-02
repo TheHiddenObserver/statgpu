@@ -595,7 +595,7 @@ def _array_content_token(
         import cupy as cp
 
         if isinstance(x, cp.ndarray):
-            if x.dtype.fields is not None:
+            if x.dtype.fields is not None or x.dtype.kind not in "biufcmMSU":
                 return None
             size = int(x.size)
             if size > max_elems:
@@ -686,7 +686,7 @@ def _array_content_token(
         return None
     if isinstance(arr, np.ma.MaskedArray):
         return None
-    if arr.dtype.hasobject or arr.dtype.kind == "O" or arr.dtype.fields is not None:
+    if arr.dtype.hasobject or arr.dtype.fields is not None or arr.dtype.kind not in "biufcmMSU":
         return None
     size = int(arr.size)
     if size > max_elems:

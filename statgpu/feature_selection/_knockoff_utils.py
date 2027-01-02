@@ -348,12 +348,14 @@ def _normalize_knockoff_type(knockoff_type: str) -> str:
 
 def _asarray_on_target(value, xp, cupy_dev, dtype=None):
     """Convert *value* with *xp*, copying cross-device CuPy arrays onto *cupy_dev*."""
-    if cupy_dev is not None:
-        val_dev = _cupy_dev(value)
-        if val_dev is not None and getattr(val_dev, "id", None) != getattr(cupy_dev, "id", None):
-            if hasattr(xp, "copy"):
-                value = xp.copy(value)
-    return xp.asarray(value, dtype=dtype) if dtype is not None else xp.asarray(value)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+    with dev_ctx:
+        if cupy_dev is not None:
+            val_dev = _cupy_dev(value)
+            if val_dev is not None and getattr(val_dev, "id", None) != getattr(cupy_dev, "id", None):
+                if hasattr(xp, "copy"):
+                    value = xp.copy(value)
+        return xp.asarray(value, dtype=dtype) if dtype is not None else xp.asarray(value)
 
 
 def _standardize_design(X, xp):
