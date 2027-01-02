@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 import hashlib
 import math
 import os
@@ -24,6 +24,7 @@ from statgpu.backends import (
 from statgpu.backends._utils import (
     _array_content_token,
     _cupy_dev,
+    _cupy_dev_ctx,
     xp_asarray,
     xp_full,
 )
@@ -348,8 +349,7 @@ def _normalize_knockoff_type(knockoff_type: str) -> str:
 
 def _asarray_on_target(value, xp, cupy_dev, dtype=None):
     """Convert *value* with *xp*, copying cross-device CuPy arrays onto *cupy_dev*."""
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-    with dev_ctx:
+    with _cupy_dev_ctx(cupy_dev):
         if cupy_dev is not None:
             val_dev = _cupy_dev(value)
             if val_dev is not None and getattr(val_dev, "id", None) != getattr(cupy_dev, "id", None):
@@ -368,9 +368,7 @@ def _standardize_design(X, xp):
     but is the conventional scaling for knockoff methods as it ensures the
     knockoff construction is invariant to feature scaling.
     """
-    cupy_dev = _cupy_dev(X)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-    with dev_ctx:
+    with _cupy_dev_ctx(_cupy_dev(X)):
         X = xp.asarray(X, dtype=xp.float64)
         if X.ndim != 2:
             raise ValueError("X must be a 2D array")
@@ -384,9 +382,7 @@ def _standardize_design(X, xp):
 
 
 def _standardize_features_unit_variance(X, xp):
-    cupy_dev = _cupy_dev(X)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-    with dev_ctx:
+    with _cupy_dev_ctx(_cupy_dev(X)):
         X_arr = xp.asarray(X, dtype=xp.float64)
         if X_arr.ndim != 2:
             raise ValueError("X must be a 2D array")
@@ -415,10 +411,7 @@ def _build_fixed_x_knockoffs(X_std, random_state: Optional[int], xp):
             "fixed-X knockoff with intercept centering requires n_samples >= 2 * n_features + 1"
         )
 
-    cupy_dev = _cupy_dev(X_std)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-
-    with dev_ctx:
+    with _cupy_dev_ctx(_cupy_dev(X_std)):
         Sigma = X_std.T @ X_std
         Sigma = 0.5 * (Sigma + Sigma.T)
 
@@ -532,10 +525,7 @@ def _build_model_x_knockoffs(
     s_scale: float = 0.999,
 ):
     n, p = int(X_std.shape[0]), int(X_std.shape[1])
-    cupy_dev = _cupy_dev(X_std)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-
-    with dev_ctx:
+    with _cupy_dev_ctx(_cupy_dev(X_std)):
         Sigma = (X_std.T @ X_std) / float(max(1, n - 1))
         Sigma = 0.5 * (Sigma + Sigma.T)
 
@@ -705,8 +695,7 @@ def _model_x_draw_seed(random_state: Optional[int], draw_index: int) -> Optional
 
 def _corr_diff_statistics(X_std, X_knock, y, xp):
     cupy_dev = _cupy_dev(X_std)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-    with dev_ctx:
+    with _cupy_dev_ctx(cupy_dev):
         X_knock_dev = _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
         y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if y_arr.shape[0] != X_std.shape[0]:
@@ -720,8 +709,7 @@ def _corr_diff_statistics(X_std, X_knock, y, xp):
 
 def _ols_coef_diff_statistics(X_std, X_knock, y, xp, ridge: float = 1e-8):
     cupy_dev = _cupy_dev(X_std)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-    with dev_ctx:
+    with _cupy_dev_ctx(cupy_dev):
         X_knock_dev = _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
         y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if y_arr.shape[0] != X_std.shape[0]:
@@ -772,9 +760,8 @@ def _lasso_coef_diff_statistics(
     knockpy_style: bool = False,
 ):
     cupy_dev = _cupy_dev(X_std)
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
-    with dev_ctx:
+    with _cupy_dev_ctx(cupy_dev):
         X_knock_dev = (
             _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
             if cupy_dev is not None

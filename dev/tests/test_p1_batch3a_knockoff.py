@@ -21,7 +21,7 @@ from statgpu import (
     knockoff_filter,
     model_x_knockoff_filter,
 )
-from statgpu.backends._utils import _array_content_token, _cupy_dev
+from statgpu.backends._utils import _array_content_token, _cupy_dev, _cupy_dev_ctx
 from statgpu.backends._validation import check_finite
 from statgpu.feature_selection import _knockoff as kmod
 from statgpu.feature_selection import _knockoff_utils as kutils
@@ -846,6 +846,12 @@ class TestIssue211ContentKeyedCaches:
         assert _cupy_dev(FakeCupyArray(np.ones((2, 2)), dev1)) is dev1
         assert _cupy_dev(CupxObj()) is None
         assert _cupy_dev(NoModObj()) is None
+        # _cupy_dev_ctx tolerates mock devices without context-manager protocol (e.g. SimpleNamespace).
+        import types
+        plain_dev = types.SimpleNamespace(id=3)
+        with _cupy_dev_ctx(plain_dev):
+            pass
+        assert _cupy_dev_ctx(dev1) is dev1
 
         def _unwrap(x):
             if isinstance(x, FakeCupyArray):

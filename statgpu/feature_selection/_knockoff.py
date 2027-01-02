@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
-from statgpu.backends._utils import _cupy_dev
+from statgpu.backends._utils import _cupy_dev, _cupy_dev_ctx
 from statgpu.feature_selection import _knockoff_utils as _kutils
 from statgpu.backends._validation import check_finite
 from statgpu.feature_selection._knockoff_utils import (
@@ -372,9 +371,8 @@ def fixed_x_knockoff_filter(
         if backend_name == "cupy"
         else None
     )
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
-    with dev_ctx:
+    with _cupy_dev_ctx(cupy_dev):
         X_arr = _asarray_on_target(X, xp, cupy_dev, dtype=xp.float64)
         y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if X_arr.ndim != 2:
@@ -517,9 +515,8 @@ def model_x_knockoff_filter(
         if backend_name == "cupy"
         else None
     )
-    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
-    with dev_ctx:
+    with _cupy_dev_ctx(cupy_dev):
         X_arr = _asarray_on_target(X, xp, cupy_dev, dtype=xp.float64)
         y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if X_arr.ndim != 2:
@@ -1041,8 +1038,7 @@ class KnockoffSelector(_KnockoffSelectorContract):
             import cupy as cp
 
             X_arr = X
-            dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-            with dev_ctx:
+            with _cupy_dev_ctx(cupy_dev):
                 indices = cp.asarray(self.selected_features_, dtype=cp.int64)
         else:
             X_arr = np.asarray(X)
@@ -1054,10 +1050,8 @@ class KnockoffSelector(_KnockoffSelectorContract):
             raise ValueError(
                 f"X has {X_arr.shape[1]} features, but selector was fitted with {expected}"
             )
-        if cupy_dev is not None:
-            with cupy_dev:
-                return X_arr[:, indices]
-        return X_arr[:, indices]
+        with _cupy_dev_ctx(cupy_dev):
+            return X_arr[:, indices]
 
     def fit_transform(self, X, y, Xk=None):
         return self.fit(X, y, Xk=Xk).transform(X)

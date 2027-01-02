@@ -9,6 +9,7 @@ from __future__ import annotations
 __all__ = ["xp_zeros", "xp_eye", "xp_full", "xp_astype", "xp_asarray", "xp_empty", "torch_compile_supported"]
 
 from collections.abc import Mapping
+from contextlib import nullcontext
 import hashlib
 from typing import Any, Optional
 
@@ -567,6 +568,17 @@ def _cupy_dev(arr):
     return None
 
 
+def _cupy_dev_ctx(cupy_dev):
+    """Return a context manager for *cupy_dev*, falling back to ``nullcontext()``."""
+    if (
+        cupy_dev is not None
+        and callable(getattr(cupy_dev, "__enter__", None))
+        and callable(getattr(cupy_dev, "__exit__", None))
+    ):
+        return cupy_dev
+    return nullcontext()
+
+
 def _array_content_token(
     x: Any,
     *,
@@ -604,7 +616,7 @@ def _array_content_token(
             dtype_str = x.dtype.str
             dev_id = f"cuda:{int(cupy_dev.id)}"
             hasher = hashlib.blake2b(digest_size=32)
-            with cupy_dev:
+            with _cupy_dev_ctx(cupy_dev):
                 if size == 0:
                     pass
                 elif x.ndim == 0:
@@ -716,7 +728,7 @@ def xp_zeros(shape, dtype, xp, ref_arr=None):
         return xp.zeros(shape, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.zeros(shape, dtype=dtype)
     return xp.zeros(shape, dtype=dtype)
 
@@ -728,7 +740,7 @@ def xp_eye(n, dtype, xp, ref_arr=None):
         return xp.eye(n, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.eye(n, dtype=dtype)
     return xp.eye(n, dtype=dtype)
 
@@ -742,7 +754,7 @@ def xp_full(shape, fill_value, dtype, xp, ref_arr=None):
         return xp.full(shape, fill_value, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.full(shape, fill_value, dtype=dtype)
     return xp.full(shape, fill_value, dtype=dtype)
 
@@ -816,7 +828,7 @@ def xp_asarray(data, dtype=None, xp=None, ref_arr=None):
         return xp.asarray(data, **kwargs)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return (
                 xp.asarray(data, dtype=dtype)
                 if dtype is not None
@@ -834,7 +846,7 @@ def xp_empty(shape, dtype, xp, ref_arr=None):
         return xp.empty(shape, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.empty(shape, dtype=dtype)
     return xp.empty(shape, dtype=dtype)
 
@@ -855,7 +867,7 @@ def xp_arange(start, stop=None, dtype=None, xp=None, ref_arr=None):
         return xp.arange(*args, **kwargs)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             if dtype is not None:
                 return xp.arange(*args, dtype=dtype)
             return xp.arange(*args)
@@ -871,7 +883,7 @@ def xp_ones(shape, dtype, xp, ref_arr=None):
         return xp.ones(shape, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.ones(shape, dtype=dtype)
     return xp.ones(shape, dtype=dtype)
 

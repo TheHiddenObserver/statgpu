@@ -5,7 +5,6 @@ Lasso regression with full statistical inference and GPU support.
 __all__ = ["Lasso"]
 
 from collections import OrderedDict
-from contextlib import nullcontext
 import hashlib
 import threading
 from typing import Any, Dict, Optional, Tuple, Union
@@ -23,7 +22,7 @@ except Exception:
 
 from statgpu._base import BaseEstimator
 from statgpu.backends import _to_numpy
-from statgpu.backends._utils import _cupy_asarray_on_device, _cupy_dev
+from statgpu.backends._utils import _cupy_asarray_on_device, _cupy_dev, _cupy_dev_ctx
 from statgpu._config import Device
 from statgpu.cross_validation._base import CVEstimatorBase, kfold_indices as _kfold_indices, batch_mse as _batch_mse_cv
 from statgpu.backends import get_backend
@@ -1237,8 +1236,7 @@ def _fit_lasso_single_alpha_fast(
         import cupy as cp
 
         cupy_dev = _cupy_dev(X) or _cupy_dev(y) or _cupy_dev(sample_weight)
-        dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-        with dev_ctx:
+        with _cupy_dev_ctx(cupy_dev):
             if cupy_dev is not None:
                 target_id = int(cupy_dev.id)
                 X_arr = _cupy_asarray_on_device(X, target_id)
