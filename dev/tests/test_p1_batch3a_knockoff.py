@@ -846,10 +846,15 @@ class TestIssue211ContentKeyedCaches:
         assert _cupy_dev(FakeCupyArray(np.ones((2, 2)), dev1)) is dev1
         assert _cupy_dev(CupxObj()) is None
         assert _cupy_dev(NoModObj()) is None
-        # _cupy_dev_ctx tolerates mock devices without context-manager protocol (e.g. SimpleNamespace).
+        # _cupy_dev_ctx tolerates mock devices without class-level context-manager protocol.
         import types
         plain_dev = types.SimpleNamespace(id=3)
         with _cupy_dev_ctx(plain_dev):
+            pass
+        inst_cm_dev = types.SimpleNamespace(
+            id=3, __enter__=lambda: None, __exit__=lambda *args: None
+        )
+        with _cupy_dev_ctx(inst_cm_dev):
             pass
         assert _cupy_dev_ctx(dev1) is dev1
 

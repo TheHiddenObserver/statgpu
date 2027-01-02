@@ -570,12 +570,15 @@ def _cupy_dev(arr):
 
 def _cupy_dev_ctx(cupy_dev):
     """Return a context manager for *cupy_dev*, falling back to ``nullcontext()``."""
-    if (
-        cupy_dev is not None
-        and callable(getattr(cupy_dev, "__enter__", None))
-        and callable(getattr(cupy_dev, "__exit__", None))
-    ):
-        return cupy_dev
+    if cupy_dev is not None:
+        cls = type(cupy_dev)
+        if (
+            getattr(cls, "__enter__", None) is not None
+            and getattr(cls, "__exit__", None) is not None
+            and callable(getattr(cupy_dev, "__enter__", None))
+            and callable(getattr(cupy_dev, "__exit__", None))
+        ):
+            return cupy_dev
     return nullcontext()
 
 
