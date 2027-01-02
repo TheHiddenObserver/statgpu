@@ -558,11 +558,10 @@ def _torch_dev(arr):
 
 def _cupy_dev(arr):
     """Extract a CuPy device by duck type without importing CuPy eagerly."""
-    if (
-        arr is not None
-        and type(arr).__module__.startswith("cupy")
-        and hasattr(arr, "device")
-    ):
+    if arr is None or not hasattr(arr, "device"):
+        return None
+    mod = getattr(type(arr), "__module__", None)
+    if isinstance(mod, str) and (mod == "cupy" or mod.startswith("cupy.")):
         return arr.device
     return None
 
@@ -595,6 +594,8 @@ def _array_content_token(
         import cupy as cp
 
         if isinstance(x, cp.ndarray):
+            if x.dtype.fields is not None:
+                return None
             size = int(x.size)
             if size > max_elems:
                 return None
@@ -620,7 +621,8 @@ def _array_content_token(
 
     # PyTorch tensors: detect via MRO without importing Torch eagerly.
     if any(
-        getattr(cls, "__module__", "").startswith("torch")
+        isinstance(getattr(cls, "__module__", None), str)
+        and (cls.__module__ == "torch" or cls.__module__.startswith("torch."))
         for cls in type(x).__mro__
     ):
         torch = _ensure_torch()
@@ -673,7 +675,7 @@ def _array_content_token(
         return None
     if isinstance(arr, np.ma.MaskedArray):
         return None
-    if arr.dtype.hasobject or arr.dtype.kind == "O":
+    if arr.dtype.hasobject or arr.dtype.kind == "O" or arr.dtype.fields is not None:
         return None
     size = int(arr.size)
     if size > max_elems:

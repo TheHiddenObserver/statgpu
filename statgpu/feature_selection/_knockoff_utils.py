@@ -686,50 +686,54 @@ def _model_x_draw_seed(random_state: Optional[int], draw_index: int) -> Optional
 
 
 def _corr_diff_statistics(X_std, X_knock, y, xp):
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if y_arr.shape[0] != X_std.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
+    cupy_dev = _cupy_dev(X_std)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+    with dev_ctx:
+        y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
+        if y_arr.shape[0] != X_std.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    y_centered = y_arr - xp.mean(y_arr)
-    score_orig = xp.abs(X_std.T @ y_centered)
-    score_knock = xp.abs(X_knock.T @ y_centered)
-    return score_orig - score_knock
+        y_centered = y_arr - xp.mean(y_arr)
+        score_orig = xp.abs(X_std.T @ y_centered)
+        score_knock = xp.abs(X_knock.T @ y_centered)
+        return score_orig - score_knock
 
 
 def _ols_coef_diff_statistics(X_std, X_knock, y, xp, ridge: float = 1e-8):
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if y_arr.shape[0] != X_std.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
+    cupy_dev = _cupy_dev(X_std)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+    with dev_ctx:
+        y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
+        if y_arr.shape[0] != X_std.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    y_centered = y_arr - xp.mean(y_arr)
-    p = int(X_std.shape[1])
+        y_centered = y_arr - xp.mean(y_arr)
+        p = int(X_std.shape[1])
 
-    Z = xp.concatenate([X_std, X_knock], axis=1)
-    ridge_f = float(max(0.0, ridge))
+        Z = xp.concatenate([X_std, X_knock], axis=1)
+        ridge_f = float(max(0.0, ridge))
 
-    if ridge_f > 0.0:
-        # Create identity matrix - numpy/cupy don't need device, torch does
-        if xp is np:
-            eye_matrix = xp.eye(2 * p, dtype=xp.float64)
-        elif getattr(xp, '__name__', '') == 'cupy':
-            # CuPy: create eye on current device context (same as Z)
-            eye_matrix = xp.eye(2 * p, dtype=xp.float64)
+        if ridge_f > 0.0:
+            # Create identity matrix - numpy/cupy don't need device, torch does
+            if xp is np:
+                eye_matrix = xp.eye(2 * p, dtype=xp.float64)
+            elif getattr(xp, '__name__', '') == 'cupy':
+                eye_matrix = xp.eye(2 * p, dtype=xp.float64)
+            else:
+                device = getattr(Z, 'device', None)
+                eye_matrix = xp.eye(2 * p, dtype=xp.float64, device=device)
+            gram = Z.T @ Z + ridge_f * eye_matrix
+            rhs = Z.T @ y_centered
+            try:
+                coef = xp.linalg.solve(gram, rhs)
+            except Exception:
+                coef = xp.linalg.lstsq(Z, y_centered, rcond=None)[0]
         else:
-            # Torch: use device keyword
-            device = getattr(Z, 'device', None)
-            eye_matrix = xp.eye(2 * p, dtype=xp.float64, device=device)
-        gram = Z.T @ Z + ridge_f * eye_matrix
-        rhs = Z.T @ y_centered
-        try:
-            coef = xp.linalg.solve(gram, rhs)
-        except Exception:
             coef = xp.linalg.lstsq(Z, y_centered, rcond=None)[0]
-    else:
-        coef = xp.linalg.lstsq(Z, y_centered, rcond=None)[0]
 
-    coef_orig = coef[:p]
-    coef_knock = coef[p:]
-    return xp.abs(coef_orig) - xp.abs(coef_knock)
+        coef_orig = coef[:p]
+        coef_knock = coef[p:]
+        return xp.abs(coef_orig) - xp.abs(coef_knock)
 
 
 def _lasso_coef_diff_statistics(
@@ -747,214 +751,219 @@ def _lasso_coef_diff_statistics(
     lasso_fast_profile: str = "off",
     knockpy_style: bool = False,
 ):
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if y_arr.shape[0] != X_std.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
+    cupy_dev = _cupy_dev(X_std)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
-    if bool(knockpy_style):
-        y_model = y_arr
-    else:
-        y_model = y_arr - xp.mean(y_arr)
-    p = int(X_std.shape[1])
-    problem_size_full = int(X_std.shape[0]) * int(2 * p)
-    fast_profile_eff = _resolve_lasso_fast_profile_for_problem(
-        lasso_fast_profile,
-        problem_size_full,
-    )
+    with dev_ctx:
+        y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
+        if y_arr.shape[0] != X_std.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    cv_folds_eff = max(2, int(cv_folds))
-    n_alphas_eff = max(2, int(n_alphas))
-    max_iter_eff = max(500, int(max_iter))
-    tol_base = float(tol)
-
-    if fast_profile_eff == "moderate":
-        if problem_size_full >= 1_000_000:
-            cv_folds_eff = min(cv_folds_eff, 4)
-            n_alphas_eff = min(n_alphas_eff, 14 if bool(knockpy_style) else 12)
-            max_iter_eff = min(max_iter_eff, 2800)
-    elif fast_profile_eff == "aggressive":
-        if problem_size_full >= 2_000_000:
-            cv_folds_eff = min(cv_folds_eff, 2)
-            n_alphas_eff = min(n_alphas_eff, 6 if bool(knockpy_style) else 5)
-            max_iter_eff = min(max_iter_eff, 1600)
+        if bool(knockpy_style):
+            y_model = y_arr
         else:
-            cv_folds_eff = min(cv_folds_eff, 3)
-            n_alphas_eff = min(n_alphas_eff, 8 if bool(knockpy_style) else 7)
-            max_iter_eff = min(max_iter_eff, 2200)
-
-    tol_eff = max(1e-3, tol_base) if bool(knockpy_style) else tol_base
-    if fast_profile_eff == "aggressive":
-        tol_eff = max(tol_eff, 4e-3 if problem_size_full >= 2_000_000 else 2e-3)
-
-    cv_impl = _normalize_lasso_cv_impl(lasso_cv_impl)
-
-    # Force statgpu for torch backend since sklearn doesn't support torch tensors
-    backend_is_torch = str(backend_name).lower() == "torch"
-    if backend_is_torch and cv_impl == "sklearn":
-        cv_impl = "statgpu"
-
-    linear_model = None
-    if cv_impl == "sklearn":
-        try:
-            from sklearn import linear_model as _sk_linear_model
-            linear_model = _sk_linear_model
-        except Exception:
-            cv_impl = "statgpu"
-
-    effective_cv_impl = "sklearn" if cv_impl == "sklearn" else "statgpu"
-
-    input_tokens = None
-    if random_state is not None:
-        input_tokens = (
-            _array_identity_token(X_std),
-            _array_identity_token(X_knock),
-            _array_identity_token(y_arr),
+            y_model = y_arr - xp.mean(y_arr)
+        p = int(X_std.shape[1])
+        problem_size_full = int(X_std.shape[0]) * int(2 * p)
+        fast_profile_eff = _resolve_lasso_fast_profile_for_problem(
+            lasso_fast_profile,
+            problem_size_full,
         )
 
-    lasso_diff_cache_key = _make_lasso_coef_diff_cache_key(
-        X_std=X_std,
-        X_knock=X_knock,
-        y=y_arr,
-        random_state=random_state,
-        backend_name=backend_name,
-        max_iter_eff=int(max_iter_eff),
-        tol_eff=float(tol_eff),
-        cv_folds_eff=int(cv_folds_eff),
-        n_alphas_eff=int(n_alphas_eff),
-        lasso_cv_impl=effective_cv_impl,
-        fast_profile_eff=fast_profile_eff,
-        knockpy_style=bool(knockpy_style),
-        _tokens=input_tokens,
-    )
-    cached_w = _lasso_diff_cache_get(lasso_diff_cache_key)
-    if cached_w is not None:
-        return xp_asarray(cached_w, dtype=xp.float64, xp=xp, ref_arr=X_std)
+        cv_folds_eff = max(2, int(cv_folds))
+        n_alphas_eff = max(2, int(n_alphas))
+        max_iter_eff = max(500, int(max_iter))
+        tol_base = float(tol)
 
-    Z = xp.concatenate([X_std, X_knock], axis=1)
+        if fast_profile_eff == "moderate":
+            if problem_size_full >= 1_000_000:
+                cv_folds_eff = min(cv_folds_eff, 4)
+                n_alphas_eff = min(n_alphas_eff, 14 if bool(knockpy_style) else 12)
+                max_iter_eff = min(max_iter_eff, 2800)
+        elif fast_profile_eff == "aggressive":
+            if problem_size_full >= 2_000_000:
+                cv_folds_eff = min(cv_folds_eff, 2)
+                n_alphas_eff = min(n_alphas_eff, 6 if bool(knockpy_style) else 5)
+                max_iter_eff = min(max_iter_eff, 1600)
+            else:
+                cv_folds_eff = min(cv_folds_eff, 3)
+                n_alphas_eff = min(n_alphas_eff, 8 if bool(knockpy_style) else 7)
+                max_iter_eff = min(max_iter_eff, 2200)
 
-    # Knockpy-style symmetry preservation: permute [X, Xk] jointly, then undo at the end.
-    inds, rev_inds = _random_permutation_inds(2 * p, random_state=random_state)
-    alphas = np.logspace(-4.0, 4.0, base=10.0, num=int(n_alphas_eff))
+        tol_eff = max(1e-3, tol_base) if bool(knockpy_style) else tol_base
+        if fast_profile_eff == "aggressive":
+            tol_eff = max(tol_eff, 4e-3 if problem_size_full >= 2_000_000 else 2e-3)
 
-    if effective_cv_impl == "sklearn":
-        Z_np = _to_numpy(Z).astype(np.float64, copy=False)
-        y_np = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
-        Z_perm = Z_np[:, inds]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model = linear_model.LassoCV(
-                alphas=alphas,
-                cv=int(cv_folds_eff),
-                verbose=False,
-                max_iter=int(max_iter_eff),
-                tol=float(tol_eff),
-            ).fit(Z_perm, y_np)
-        coef_perm = np.asarray(model.coef_, dtype=np.float64).reshape(-1)
-    else:
-        from statgpu.linear_model.wrappers._lasso import _fit_lasso_single_alpha_fast, _select_lasso_alpha_cv
+        cv_impl = _normalize_lasso_cv_impl(lasso_cv_impl)
 
-        use_cupy_native = str(backend_name).lower() == "cupy"
-        use_torch_native = str(backend_name).lower() == "torch" and hasattr(Z, 'shape')
-        if use_cupy_native:
-            import cupy as cp
+        # Force statgpu for torch backend since sklearn doesn't support torch tensors
+        backend_is_torch = str(backend_name).lower() == "torch"
+        if backend_is_torch and cv_impl == "sklearn":
+            cv_impl = "statgpu"
 
-            cupy_dev = _cupy_dev(Z)
-            dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
-            with dev_ctx:
+        linear_model = None
+        if cv_impl == "sklearn":
+            try:
+                from sklearn import linear_model as _sk_linear_model
+                linear_model = _sk_linear_model
+            except Exception:
+                cv_impl = "statgpu"
+
+        effective_cv_impl = "sklearn" if cv_impl == "sklearn" else "statgpu"
+
+        input_tokens = None
+        if random_state is not None:
+            input_tokens = (
+                _array_identity_token(X_std),
+                _array_identity_token(X_knock),
+                _array_identity_token(y_arr),
+            )
+
+        lasso_diff_cache_key = _make_lasso_coef_diff_cache_key(
+            X_std=X_std,
+            X_knock=X_knock,
+            y=y_arr,
+            random_state=random_state,
+            backend_name=backend_name,
+            max_iter_eff=int(max_iter_eff),
+            tol_eff=float(tol_eff),
+            cv_folds_eff=int(cv_folds_eff),
+            n_alphas_eff=int(n_alphas_eff),
+            lasso_cv_impl=effective_cv_impl,
+            fast_profile_eff=fast_profile_eff,
+            knockpy_style=bool(knockpy_style),
+            _tokens=input_tokens,
+        )
+        cached_w = _lasso_diff_cache_get(lasso_diff_cache_key)
+        if cached_w is not None:
+            return xp_asarray(cached_w, dtype=xp.float64, xp=xp, ref_arr=X_std)
+
+        Z = xp.concatenate([X_std, X_knock], axis=1)
+
+        # Knockpy-style symmetry preservation: permute [X, Xk] jointly, then undo at the end.
+        inds, rev_inds = _random_permutation_inds(2 * p, random_state=random_state)
+        alphas = np.logspace(-4.0, 4.0, base=10.0, num=int(n_alphas_eff))
+
+        if effective_cv_impl == "sklearn":
+            Z_np = _to_numpy(Z).astype(np.float64, copy=False)
+            y_np = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
+            Z_perm = Z_np[:, inds]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model = linear_model.LassoCV(
+                    alphas=alphas,
+                    cv=int(cv_folds_eff),
+                    verbose=False,
+                    max_iter=int(max_iter_eff),
+                    tol=float(tol_eff),
+                ).fit(Z_perm, y_np)
+            coef_perm = np.asarray(model.coef_, dtype=np.float64).reshape(-1)
+        else:
+            from statgpu.linear_model.wrappers._lasso import (
+                _DISABLE_LASSO_CV_CACHE,
+                _fit_lasso_single_alpha_fast,
+                _select_lasso_alpha_cv,
+            )
+
+            use_cupy_native = str(backend_name).lower() == "cupy"
+            use_torch_native = str(backend_name).lower() == "torch" and hasattr(Z, 'shape')
+            if use_cupy_native:
+                import cupy as cp
+
                 inds_device = cp.asarray(inds, dtype=cp.int64)
                 Z_perm = xp.asarray(Z, dtype=xp.float64)[:, inds_device]
                 y_fit = xp.asarray(y_model, dtype=xp.float64).reshape(-1)
-        elif use_torch_native:
-            import torch
-            inds_tensor = torch.tensor(inds, dtype=torch.int64, device=Z.device)
-            Z_perm = Z[:, inds_tensor]
-            y_fit = y_model.reshape(-1)
-        else:
-            Z_np = _to_numpy(Z).astype(np.float64, copy=False)
-            Z_perm = Z_np[:, inds]
-            y_fit = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
+            elif use_torch_native:
+                import torch
+                inds_tensor = torch.tensor(inds, dtype=torch.int64, device=Z.device)
+                Z_perm = Z[:, inds_tensor]
+                y_fit = y_model.reshape(-1)
+            else:
+                Z_np = _to_numpy(Z).astype(np.float64, copy=False)
+                Z_perm = Z_np[:, inds]
+                y_fit = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
 
-        problem_size = int(Z_perm.shape[0]) * int(Z_perm.shape[1])
+            problem_size = int(Z_perm.shape[0]) * int(Z_perm.shape[1])
 
-        fit_intercept_eff = bool(knockpy_style)
-        if (
-            random_state is None
-            or input_tokens is None
-            or any(tok is None for tok in input_tokens)
-        ):
-            alpha_cache_key = None
-        else:
-            tok_x, tok_xk, tok_y = input_tokens
-            alpha_cache_key = (
-                "knockoff_lasso_cv_v2",
-                tok_x,
-                tok_xk,
-                tok_y,
-                int(random_state),
-                str(backend_name).lower(),
-                bool(knockpy_style),
-                str(fast_profile_eff).lower(),
-                int(cv_folds_eff),
-                int(n_alphas_eff),
-                int(max_iter_eff),
-                float(tol_eff),
-                _int_array_signature(inds),
-            )
-        alpha_select_kwargs = {
-            "cv_folds": int(cv_folds_eff),
-            "random_state": random_state,
-            "fit_intercept": fit_intercept_eff,
-            "device": "cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
-            "max_iter": int(max_iter_eff),
-            "tol": tol_eff,
-            "cpu_solver": "coordinate_descent",
-            "cache_key": alpha_cache_key,
-        }
-        if bool(knockpy_style):
-            # Match knockpy-oriented branch settings used by the sklearn path as closely as possible.
-            alpha_select_kwargs["alphas"] = alphas
-            alpha_select_kwargs["method"] = "glmnet"
-            # For large designs, reduce full KKT scan frequency to lower CV overhead.
-            cd_kkt_check_every_eff = 4 if problem_size >= 1_000_000 else 2
-            if fast_profile_eff == "moderate":
-                cd_kkt_check_every_eff = max(cd_kkt_check_every_eff, 6)
-            elif fast_profile_eff == "aggressive":
-                cd_kkt_check_every_eff = max(
-                    cd_kkt_check_every_eff,
-                    12 if problem_size >= 2_000_000 else 8,
+            fit_intercept_eff = bool(knockpy_style)
+            if (
+                random_state is None
+                or input_tokens is None
+                or any(tok is None for tok in input_tokens)
+            ):
+                alpha_cache_key = _DISABLE_LASSO_CV_CACHE
+            else:
+                tok_x, tok_xk, tok_y = input_tokens
+                alpha_cache_key = (
+                    "knockoff_lasso_cv_v2",
+                    tok_x,
+                    tok_xk,
+                    tok_y,
+                    int(random_state),
+                    str(backend_name).lower(),
+                    bool(knockpy_style),
+                    str(fast_profile_eff).lower(),
+                    int(cv_folds_eff),
+                    int(n_alphas_eff),
+                    int(max_iter_eff),
+                    float(tol_eff),
+                    _int_array_signature(inds),
                 )
-            alpha_select_kwargs["cd_kkt_check_every"] = cd_kkt_check_every_eff
-        else:
-            alpha_select_kwargs["n_alphas"] = int(n_alphas_eff)
+            alpha_select_kwargs = {
+                "cv_folds": int(cv_folds_eff),
+                "random_state": random_state,
+                "fit_intercept": fit_intercept_eff,
+                "device": "cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
+                "max_iter": int(max_iter_eff),
+                "tol": tol_eff,
+                "cpu_solver": "coordinate_descent",
+                "cache_key": alpha_cache_key,
+            }
+            if bool(knockpy_style):
+                # Match knockpy-oriented branch settings used by the sklearn path as closely as possible.
+                alpha_select_kwargs["alphas"] = alphas
+                alpha_select_kwargs["method"] = "glmnet"
+                # For large designs, reduce full KKT scan frequency to lower CV overhead.
+                cd_kkt_check_every_eff = 4 if problem_size >= 1_000_000 else 2
+                if fast_profile_eff == "moderate":
+                    cd_kkt_check_every_eff = max(cd_kkt_check_every_eff, 6)
+                elif fast_profile_eff == "aggressive":
+                    cd_kkt_check_every_eff = max(
+                        cd_kkt_check_every_eff,
+                        12 if problem_size >= 2_000_000 else 8,
+                    )
+                alpha_select_kwargs["cd_kkt_check_every"] = cd_kkt_check_every_eff
+            else:
+                alpha_select_kwargs["n_alphas"] = int(n_alphas_eff)
 
-        alpha = _select_lasso_alpha_cv(
-            Z_perm,
-            y_fit,
-            **alpha_select_kwargs,
-        )
+            alpha = _select_lasso_alpha_cv(
+                Z_perm,
+                y_fit,
+                **alpha_select_kwargs,
+            )
 
-        fit_out = _fit_lasso_single_alpha_fast(
-            Z_perm,
-            y_fit,
-            alpha=float(alpha),
-            fit_intercept=fit_intercept_eff,
-            max_iter=int(max_iter_eff),
-            tol=tol_eff,
-            device="cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
-            stopping="coef_delta",
-            cpu_solver="coordinate_descent",
-            cd_kkt_check_every=int(alpha_select_kwargs.get("cd_kkt_check_every", 1)),
-        )
+            fit_out = _fit_lasso_single_alpha_fast(
+                Z_perm,
+                y_fit,
+                alpha=float(alpha),
+                fit_intercept=fit_intercept_eff,
+                max_iter=int(max_iter_eff),
+                tol=tol_eff,
+                device="cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
+                stopping="coef_delta",
+                cpu_solver="coordinate_descent",
+                cd_kkt_check_every=int(alpha_select_kwargs.get("cd_kkt_check_every", 1)),
+            )
 
-        coef_perm = np.asarray(fit_out["coef"], dtype=np.float64).reshape(-1)
-    if coef_perm.shape[0] != 2 * p:
-        raise RuntimeError("lasso_coef_diff produced unexpected coefficient shape")
+            coef_perm = np.asarray(fit_out["coef"], dtype=np.float64).reshape(-1)
+        if coef_perm.shape[0] != 2 * p:
+            raise RuntimeError("lasso_coef_diff produced unexpected coefficient shape")
 
-    coef = coef_perm[rev_inds]
+        coef = coef_perm[rev_inds]
 
-    W_np = np.abs(coef[:p]) - np.abs(coef[p:])
-    _lasso_diff_cache_put(lasso_diff_cache_key, W_np)
-    return xp_asarray(W_np, dtype=xp.float64, xp=xp, ref_arr=X_std)
+        W_np = np.abs(coef[:p]) - np.abs(coef[p:])
+        _lasso_diff_cache_put(lasso_diff_cache_key, W_np)
+        return xp_asarray(W_np, dtype=xp.float64, xp=xp, ref_arr=X_std)
 
 
 def _compute_w_statistics(

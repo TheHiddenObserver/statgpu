@@ -531,10 +531,75 @@ class TestIssue211ContentKeyedCaches:
         assert _lasso._array_identity_token(X) != tok_x_before
         assert _lasso._array_identity_token(sw) != tok_sw_before
 
+        # End-to-end weighted _select_lasso_alpha_cv unsampled-row invalidation.
+        _lasso._LASSO_CV_ALPHA_CACHE.clear()
+        sw_w = np.ones(n, dtype=np.float64)
+        sw_w[0] = 2.0  # non-uniform so weighted path executes
+        y_w = 3.0 * X[:, 0] + rng.normal(scale=0.5, size=n)
+        y_w[unsampled_row] = 40.0
+        alpha_w1 = _lasso._select_lasso_alpha_cv(
+            X, y_w, sample_weight=sw_w, cv_folds=3, random_state=5, fit_intercept=False, device="cpu"
+        )
+        assert len(_lasso._LASSO_CV_ALPHA_CACHE) == 1
+        sw_w[unsampled_row] = 500.0
+        alpha_w2 = _lasso._select_lasso_alpha_cv(
+            X, y_w, sample_weight=sw_w, cv_folds=3, random_state=5, fit_intercept=False, device="cpu"
+        )
+        assert len(_lasso._LASSO_CV_ALPHA_CACHE) == 2
+        _lasso._LASSO_CV_ALPHA_CACHE.clear()
+        alpha_w2_fresh = _lasso._select_lasso_alpha_cv(
+            X.copy(), y_w.copy(), sample_weight=sw_w.copy(),
+            cv_folds=3, random_state=5, fit_intercept=False, device="cpu",
+        )
+        assert alpha_w2 == pytest.approx(alpha_w2_fresh, rel=1e-12, abs=1e-12)
+        assert np.isfinite(alpha_w1) and np.isfinite(alpha_w2)
+
+    def test_unseeded_and_bypassed_knockoff_calls_do_not_populate_alpha_cache(self, clean_caches):
+        X, Xk = _centered_orthogonal_pair(seed=61)
+        y = 5.0 * X[:, 0]
+
+        # random_state=None must not pollute either cache.
+        for _ in range(2):
+            fixed_x_knockoff_filter(
+                X, y, Xk=Xk, method="lasso_coef_diff",
+                random_state=None, backend="numpy", lasso_cv_impl="statgpu",
+            )
+        assert len(kutils._LASSO_DIFF_CACHE) == 0
+        assert len(_lasso._LASSO_CV_ALPHA_CACHE) == 0
+
+        # Direct call with MaskedArray (token is None -> explicit bypass) must not populate either cache.
+        X_masked = np.ma.array(X, mask=np.zeros_like(X, dtype=bool))
+        kutils._lasso_coef_diff_statistics(
+            X_masked, Xk, y, np, random_state=17, backend_name="numpy", lasso_cv_impl="statgpu"
+        )
+        assert len(kutils._LASSO_DIFF_CACHE) == 0
+        assert len(_lasso._LASSO_CV_ALPHA_CACHE) == 0
+
+        # Explicit cache_key=False disables caching in both unweighted and weighted _select_lasso_alpha_cv.
+        sw = np.linspace(0.5, 1.5, X.shape[0])
+        _lasso._select_lasso_alpha_cv(
+            X, y, cv_folds=3, random_state=5, fit_intercept=False, device="cpu", cache_key=False
+        )
+        _lasso._select_lasso_alpha_cv(
+            X, y, sample_weight=sw, cv_folds=3, random_state=5, fit_intercept=False,
+            device="cpu", cache_key=False,
+        )
+        assert len(_lasso._LASSO_CV_ALPHA_CACHE) == 0
+
     def test_array_content_token_edge_cases_and_thread_safety(self, clean_caches):
         assert _array_content_token(None) == ("none",)
         assert _array_content_token(np.ma.array([1.0, 2.0], mask=[False, True])) is None
         assert _array_content_token(np.array(["a", "b"], dtype=object)) is None
+
+        # Structured dtypes bypass caching cleanly instead of colliding on void width.
+        s1 = np.zeros(1, dtype=[("a", "<i4"), ("b", "<f8")])
+        s2 = np.zeros(1, dtype=[("a", "<f8"), ("b", "<i4")])
+        assert _array_content_token(s1) is None
+        assert _array_content_token(s2) is None
+
+        # Custom class with __module__ = None must not crash MRO detection.
+        NoModuleType = type("NoModuleList", (list,), {"__module__": None})
+        assert _array_content_token(NoModuleType([1.0, 2.0])) == _array_content_token([1.0, 2.0])
 
         arr = np.arange(24, dtype=np.float64).reshape(6, 4)
         assert _array_content_token(arr, max_elements=23) is None
@@ -542,18 +607,29 @@ class TestIssue211ContentKeyedCaches:
         tok_chunked = _array_content_token(arr, max_elements=24, chunk_elements=5)
         assert tok_full == tok_chunked
 
-        # Shape, dtype, layout, read-only, 0-D, and empty shapes.
+        # Shape, dtype, endianness, layout, read-only, 0-D, empty shapes, lists/tuples.
         assert _array_content_token(arr.reshape(24)) != tok_full
         assert _array_content_token(arr.astype(np.float32)) != tok_full
+        assert _array_content_token(arr.astype(">f8")) != _array_content_token(arr.astype("<f8"))
         assert _array_content_token(np.asfortranarray(arr)) == tok_full
         assert _array_content_token(arr[:4, :4].T) != _array_content_token(arr[:4, :4])
+        assert _array_content_token(arr.tolist()) == tok_full
+        assert _array_content_token(tuple(tuple(row) for row in arr.tolist())) == tok_full
         ro = arr.copy()
         ro.setflags(write=False)
         assert _array_content_token(ro) == tok_full
         assert _array_content_token(np.array(3.25)) != _array_content_token(np.array(3.5))
         assert _array_content_token(np.empty((0, 4))) != _array_content_token(np.empty((4, 0)))
 
-        # Oversized bypass returns None for both cache key builders.
+        # Pandas DataFrame/Series (numeric hashed, nullable object bypassed).
+        pd = pytest.importorskip("pandas")
+        df = pd.DataFrame(arr, columns=["a", "b", "c", "d"])
+        assert _array_content_token(df) == tok_full
+        assert _array_content_token(pd.Series(arr[:, 0])) == _array_content_token(arr[:, 0])
+        df_na = pd.DataFrame({"a": pd.Series([1.0, pd.NA], dtype="object")})
+        assert _array_content_token(df_na) is None
+
+        # Oversized/masked bypass returns None for cache key builder.
         key_lasso = _lasso._make_lasso_cv_auto_cache_key(
             X=np.ma.array([[1.0], [2.0]], mask=[[False], [True]]),
             y=np.array([1.0, 2.0]),
@@ -571,6 +647,16 @@ class TestIssue211ContentKeyedCaches:
         )
         assert key_lasso is None
 
+        # NumPy token path must not eagerly import torch or cupy.
+        probe = (
+            "import sys, numpy as np\n"
+            "from statgpu.backends._utils import _array_content_token\n"
+            "tok = _array_content_token(np.arange(16, dtype=np.float64).reshape(4, 4))\n"
+            "assert tok is not None and tok[0] == 'numpy'\n"
+            "assert 'torch' not in sys.modules and 'cupy' not in sys.modules\n"
+        )
+        subprocess.run([sys.executable, "-c", probe], cwd=ROOT, check=True, timeout=60)
+
         # Concurrent get/put stress test on _LASSO_DIFF_CACHE_LOCK.
         def _worker(idx: int):
             key = ("thread_test", idx)
@@ -582,6 +668,40 @@ class TestIssue211ContentKeyedCaches:
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(_worker, range(64)))
+
+    def test_array_content_token_torch_cpu_edge_cases(self):
+        torch = pytest.importorskip("torch")
+        t = torch.arange(24, dtype=torch.float64, device="cpu").reshape(6, 4)
+        tok = _array_content_token(t)
+        assert tok is not None and tok[0] == "torch" and tok[1] == "cpu"
+        assert _array_content_token(t, max_elements=23) is None
+        assert _array_content_token(t, chunk_elements=5) == tok
+        assert _array_content_token(t.to(torch.float32)) != tok
+        assert _array_content_token(t.T) != tok
+        assert _array_content_token(t[::2]) != _array_content_token(t[1::2])
+        assert _array_content_token(torch.tensor(2.5)) != _array_content_token(torch.tensor(3.5))
+        assert _array_content_token(torch.empty((0, 4))) != _array_content_token(torch.empty((4, 0)))
+
+        # bfloat16 (0-D and 2-D) and optional float8_e5m2 fallback hashing.
+        bf2d = t.to(torch.bfloat16)
+        assert _array_content_token(bf2d) is not None
+        assert _array_content_token(torch.tensor(1.5, dtype=torch.bfloat16)) != _array_content_token(
+            torch.tensor(2.5, dtype=torch.bfloat16)
+        )
+        if hasattr(torch, "float8_e5m2"):
+            f8 = torch.tensor([1.0, 2.0], dtype=torch.float64).to(torch.float8_e5m2)
+            assert _array_content_token(f8) is not None
+
+        # Negated / conjugated views resolve properly.
+        c = torch.tensor([1.0 + 2.0j, 3.0 - 4.0j], dtype=torch.complex128)
+        assert _array_content_token(c.conj()) != _array_content_token(c)
+        assert _array_content_token(t.neg()) != tok
+
+        # Sparse non-strided tensor cleanly bypasses cache.
+        idx = torch.tensor([[0, 1], [1, 0]])
+        vals = torch.tensor([1.0, 2.0], dtype=torch.float64)
+        sparse = torch.sparse_coo_tensor(idx, vals, (2, 2))
+        assert _array_content_token(sparse) is None
 
 
 # =============================================================================
@@ -699,6 +819,39 @@ class TestIssue232InterceptOrthogonalFixedX:
         assert res.metadata["xk_source"] == "provided"
         assert res.W.shape == (1,)
 
+    def test_torch_cpu_intercept_orthogonal_fixed_x(self):
+        torch = pytest.importorskip("torch")
+        for n, p in ((3, 1), (30, 6)):
+            X_np = (
+                np.array([[-1.0], [0.0], [1.0]])
+                if (n, p) == (3, 1)
+                else np.random.default_rng(232 + n).normal(size=(n, p))
+            )
+            X_t = torch.as_tensor(X_np, dtype=torch.float64, device="cpu")
+            Xs = kutils._standardize_design(X_t, torch)
+            Xk = kutils._build_fixed_x_knockoffs(Xs, 7, torch)
+            assert Xk.device.type == "cpu"
+            Xs_np = Xs.numpy()
+            Xk_np = Xk.numpy()
+            P = np.eye(n) - np.ones((n, n)) / float(n)
+            np.testing.assert_allclose(Xk_np.mean(axis=0), 0.0, atol=1e-12)
+            np.testing.assert_allclose(Xk_np.T @ Xk_np, Xs_np.T @ Xs_np, atol=1e-12)
+            np.testing.assert_allclose(Xk_np.T @ P @ Xk_np, Xs_np.T @ P @ Xs_np, atol=1e-12)
+
+            y_t = torch.as_tensor(
+                np.random.default_rng(99 + n).normal(size=n), dtype=torch.float64, device="cpu"
+            )
+            r1 = fixed_x_knockoff_filter(X_t, y_t, method="corr_diff", random_state=7, backend="torch")
+            r2 = fixed_x_knockoff_filter(
+                X_t, y_t + 50.0, method="corr_diff", random_state=7, backend="torch"
+            )
+            np.testing.assert_allclose(r1.W, r2.W, atol=1e-12)
+
+        X_two = torch.as_tensor([[-1.0], [1.0]], dtype=torch.float64, device="cpu")
+        y_two = torch.as_tensor([-1.0, 1.0], dtype=torch.float64, device="cpu")
+        with pytest.raises(ValueError, match=r"2 \* n_features \+ 1"):
+            fixed_x_knockoff_filter(X_two, y_two, backend="torch", random_state=7)
+
 
 # =============================================================================
 # Issue #242: Native Torch model-X random_state & RNG isolation
@@ -752,112 +905,115 @@ class TestIssue242TorchModelXSeed:
 
 @pytest.mark.gpu
 class TestP1Batch3APhysicalGPU:
-    def test_issue185_hadamard_ties_cupy_and_torch_cuda(self):
-        cp = _require_or_skip_cupy()
-        torch = _require_or_skip_torch_cuda()
+    @pytest.mark.parametrize("gpu_backend", ["cupy", "torch"])
+    def test_issue185_hadamard_ties_gpu(self, gpu_backend):
         X, Xk, y = _hadamard_tie_fixture()
         perm = np.array([2, 0, 1])
 
-        for backend_name in ("cupy", "torch"):
-            if backend_name == "cupy":
-                X_b, Xk_b, y_b = cp.asarray(X), cp.asarray(Xk), cp.asarray(y)
-                Xp_b, Xkp_b = cp.asarray(X[:, perm]), cp.asarray(Xk[:, perm])
+        if gpu_backend == "cupy":
+            cp = _require_or_skip_cupy()
+            X_b, Xk_b, y_b = cp.asarray(X), cp.asarray(Xk), cp.asarray(y)
+            Xp_b, Xkp_b = cp.asarray(X[:, perm]), cp.asarray(Xk[:, perm])
+        else:
+            torch = _require_or_skip_torch_cuda()
+            X_b = torch.as_tensor(X, dtype=torch.float64, device="cuda:0")
+            Xk_b = torch.as_tensor(Xk, dtype=torch.float64, device="cuda:0")
+            y_b = torch.as_tensor(y, dtype=torch.float64, device="cuda:0")
+            Xp_b = torch.as_tensor(X[:, perm], dtype=torch.float64, device="cuda:0")
+            Xkp_b = torch.as_tensor(Xk[:, perm], dtype=torch.float64, device="cuda:0")
+
+        for fdr_control, q, expect_sel in (
+            ("knockoff_plus", 0.5, False),
+            ("knockoff", 0.25, False),
+            ("knockoff", 0.5, True),
+        ):
+            r1 = fixed_x_knockoff_filter(
+                X_b, y_b, Xk=Xk_b, q=q, method="corr_diff",
+                fdr_control=fdr_control, backend=gpu_backend,
+            )
+            r2 = fixed_x_knockoff_filter(
+                Xp_b, y_b, Xk=Xkp_b, q=q, method="corr_diff",
+                fdr_control=fdr_control, backend=gpu_backend,
+            )
+            if expect_sel:
+                assert r1.threshold == pytest.approx(8.0)
+                assert r2.threshold == pytest.approx(8.0)
+                assert sorted(r1.selected_features.tolist()) == [0, 1]
+                assert sorted(perm[r2.selected_features].tolist()) == [0, 1]
             else:
-                X_b = torch.as_tensor(X, dtype=torch.float64, device="cuda:0")
-                Xk_b = torch.as_tensor(Xk, dtype=torch.float64, device="cuda:0")
-                y_b = torch.as_tensor(y, dtype=torch.float64, device="cuda:0")
-                Xp_b = torch.as_tensor(X[:, perm], dtype=torch.float64, device="cuda:0")
-                Xkp_b = torch.as_tensor(Xk[:, perm], dtype=torch.float64, device="cuda:0")
+                assert np.isinf(r1.threshold) and np.isinf(r2.threshold)
+                assert r1.selected_features.size == 0 and r2.selected_features.size == 0
 
-            for fdr_control, q, expect_sel in (
-                ("knockoff_plus", 0.5, False),
-                ("knockoff", 0.25, False),
-                ("knockoff", 0.5, True),
-            ):
-                r1 = fixed_x_knockoff_filter(
-                    X_b, y_b, Xk=Xk_b, q=q, method="corr_diff",
-                    fdr_control=fdr_control, backend=backend_name,
-                )
-                r2 = fixed_x_knockoff_filter(
-                    Xp_b, y_b, Xk=Xkp_b, q=q, method="corr_diff",
-                    fdr_control=fdr_control, backend=backend_name,
-                )
-                if expect_sel:
-                    assert r1.threshold == pytest.approx(8.0)
-                    assert r2.threshold == pytest.approx(8.0)
-                    assert sorted(r1.selected_features.tolist()) == [0, 1]
-                    assert sorted(perm[r2.selected_features].tolist()) == [0, 1]
-                else:
-                    assert np.isinf(r1.threshold) and np.isinf(r2.threshold)
-                    assert r1.selected_features.size == 0 and r2.selected_features.size == 0
-
-    def test_issue211_gpu_in_place_mutation_and_device_preservation(self, clean_caches):
-        cp = _require_or_skip_cupy()
-        torch = _require_or_skip_torch_cuda()
+    @pytest.mark.parametrize("gpu_backend", ["cupy", "torch"])
+    def test_issue211_gpu_in_place_mutation_and_device_preservation(self, clean_caches, gpu_backend):
         X_np, Xk_np = _centered_orthogonal_pair(seed=53)
         y0_np = 5.0 * X_np[:, 0]
         y1_np = 5.0 * X_np[:, 1]
-
-        # CuPy CUDA in-place mutation + cache hit + unsampled row token check.
-        X_cp, Xk_cp, y_cp = cp.asarray(X_np), cp.asarray(Xk_np), cp.asarray(y0_np)
-        r_cp0 = fixed_x_knockoff_filter(
-            X_cp, y_cp, Xk=Xk_cp, method="lasso_coef_diff",
-            random_state=17, backend="cupy", lasso_cv_impl="statgpu",
-        )
-        assert int(np.argmax(r_cp0.W)) == 0
-        y_cp[:] = cp.asarray(y1_np)
-        r_cp1 = fixed_x_knockoff_filter(
-            X_cp, y_cp, Xk=Xk_cp, method="lasso_coef_diff",
-            random_state=17, backend="cupy", lasso_cv_impl="statgpu",
-        )
-        assert int(np.argmax(r_cp1.W)) == 1
-        # Verify returned W stays on CuPy CUDA on cache hit too.
-        w_cp_hit = kutils._lasso_coef_diff_statistics(
-            X_cp, Xk_cp, y_cp, cp, random_state=17, backend_name="cupy", lasso_cv_impl="statgpu"
-        )
-        assert isinstance(w_cp_hit, cp.ndarray) and int(w_cp_hit.device.id) == int(X_cp.device.id)
-
-        # Torch CUDA in-place mutation + device preservation on both miss and cache hit.
-        X_t = torch.as_tensor(X_np, dtype=torch.float64, device="cuda:0")
-        Xk_t = torch.as_tensor(Xk_np, dtype=torch.float64, device="cuda:0")
-        y_t = torch.as_tensor(y0_np, dtype=torch.float64, device="cuda:0")
-        r_t0 = fixed_x_knockoff_filter(
-            X_t, y_t, Xk=Xk_t, method="lasso_coef_diff",
-            random_state=17, backend="torch", lasso_cv_impl="statgpu",
-        )
-        assert int(np.argmax(r_t0.W)) == 0
-        y_t.copy_(torch.as_tensor(y1_np, dtype=torch.float64, device="cuda:0"))
-        r_t1 = fixed_x_knockoff_filter(
-            X_t, y_t, Xk=Xk_t, method="lasso_coef_diff",
-            random_state=17, backend="torch", lasso_cv_impl="statgpu",
-        )
-        assert int(np.argmax(r_t1.W)) == 1
-        w_t_hit = kutils._lasso_coef_diff_statistics(
-            X_t, Xk_t, y_t, torch, random_state=17, backend_name="torch", lasso_cv_impl="statgpu"
-        )
-        assert isinstance(w_t_hit, torch.Tensor) and w_t_hit.device == X_t.device
-
-        # Unsampled-row mutation + bfloat16/non-contiguous content tokens on GPU.
         n_big = 250
         sampled = set(np.linspace(0, n_big - 1, 100, dtype=int).tolist())
         unsampled = next(i for i in range(n_big) if i not in sampled)
-        g_cp = cp.zeros((n_big, 4), dtype=cp.float64)
-        t0 = _array_content_token(g_cp)
-        g_cp[unsampled, 2] = 42.0
-        assert _array_content_token(g_cp) != t0
-        assert t0[0] == "cupy" and t0[1].startswith("cuda:")
 
-        g_t = torch.zeros((n_big, 4), dtype=torch.float64, device="cuda:0")
-        tt0 = _array_content_token(g_t)
-        g_t[unsampled, 2] = 42.0
-        assert _array_content_token(g_t) != tt0
-        assert tt0[0] == "torch" and tt0[1] == "cuda:0"
-        assert _array_content_token(g_t.to(torch.bfloat16)) is not None
-        assert _array_content_token(g_t.to(torch.float32)) != _array_content_token(g_t)
+        if gpu_backend == "cupy":
+            cp = _require_or_skip_cupy()
+            X_cp, Xk_cp, y_cp = cp.asarray(X_np), cp.asarray(Xk_np), cp.asarray(y0_np)
+            r_cp0 = fixed_x_knockoff_filter(
+                X_cp, y_cp, Xk=Xk_cp, method="lasso_coef_diff",
+                random_state=17, backend="cupy", lasso_cv_impl="statgpu",
+            )
+            assert int(np.argmax(r_cp0.W)) == 0
+            y_cp[:] = cp.asarray(y1_np)
+            r_cp1 = fixed_x_knockoff_filter(
+                X_cp, y_cp, Xk=Xk_cp, method="lasso_coef_diff",
+                random_state=17, backend="cupy", lasso_cv_impl="statgpu",
+            )
+            assert int(np.argmax(r_cp1.W)) == 1
+            w_cp_hit = kutils._lasso_coef_diff_statistics(
+                X_cp, Xk_cp, y_cp, cp, random_state=17, backend_name="cupy", lasso_cv_impl="statgpu"
+            )
+            assert isinstance(w_cp_hit, cp.ndarray) and int(w_cp_hit.device.id) == int(X_cp.device.id)
 
-    def test_issue232_intercept_orthogonal_fixed_x_cupy_and_torch_cuda(self):
-        cp = _require_or_skip_cupy()
-        torch = _require_or_skip_torch_cuda()
+            g_cp = cp.zeros((n_big, 4), dtype=cp.float64)
+            t0 = _array_content_token(g_cp)
+            g_cp[unsampled, 2] = 42.0
+            assert _array_content_token(g_cp) != t0
+            assert t0[0] == "cupy" and t0[1].startswith("cuda:")
+        else:
+            torch = _require_or_skip_torch_cuda()
+            X_t = torch.as_tensor(X_np, dtype=torch.float64, device="cuda:0")
+            Xk_t = torch.as_tensor(Xk_np, dtype=torch.float64, device="cuda:0")
+            y_t = torch.as_tensor(y0_np, dtype=torch.float64, device="cuda:0")
+            r_t0 = fixed_x_knockoff_filter(
+                X_t, y_t, Xk=Xk_t, method="lasso_coef_diff",
+                random_state=17, backend="torch", lasso_cv_impl="statgpu",
+            )
+            assert int(np.argmax(r_t0.W)) == 0
+            y_t.copy_(torch.as_tensor(y1_np, dtype=torch.float64, device="cuda:0"))
+            r_t1 = fixed_x_knockoff_filter(
+                X_t, y_t, Xk=Xk_t, method="lasso_coef_diff",
+                random_state=17, backend="torch", lasso_cv_impl="statgpu",
+            )
+            assert int(np.argmax(r_t1.W)) == 1
+            w_t_hit = kutils._lasso_coef_diff_statistics(
+                X_t, Xk_t, y_t, torch, random_state=17, backend_name="torch", lasso_cv_impl="statgpu"
+            )
+            assert isinstance(w_t_hit, torch.Tensor) and w_t_hit.device == X_t.device
+
+            g_t = torch.zeros((n_big, 4), dtype=torch.float64, device="cuda:0")
+            tt0 = _array_content_token(g_t)
+            g_t[unsampled, 2] = 42.0
+            assert _array_content_token(g_t) != tt0
+            assert tt0[0] == "torch" and tt0[1] == "cuda:0"
+            assert _array_content_token(g_t.to(torch.bfloat16)) is not None
+            assert _array_content_token(g_t.to(torch.float32)) != _array_content_token(g_t)
+
+    @pytest.mark.parametrize("gpu_backend", ["cupy", "torch"])
+    def test_issue232_intercept_orthogonal_fixed_x_gpu(self, gpu_backend):
+        if gpu_backend == "cupy":
+            xp_mod = _require_or_skip_cupy()
+            conv = lambda a: xp_mod.asarray(a, dtype=xp_mod.float64)
+        else:
+            xp_mod = _require_or_skip_torch_cuda()
+            conv = lambda a: xp_mod.as_tensor(a, dtype=xp_mod.float64, device="cuda:0")
 
         for n, p in ((3, 1), (30, 6)):
             X_np = (
@@ -866,51 +1022,35 @@ class TestP1Batch3APhysicalGPU:
                 else np.random.default_rng(232 + n).normal(size=(n, p))
             )
             P = np.eye(n) - np.ones((n, n)) / float(n)
+            X_dev = conv(X_np)
+            Xs = kutils._standardize_design(X_dev, xp_mod)
+            Xk = kutils._build_fixed_x_knockoffs(Xs, 7, xp_mod)
+            if gpu_backend == "torch":
+                assert Xk.device == X_dev.device
+            else:
+                assert int(Xk.device.id) == int(X_dev.device.id)
+            Xs_np = kutils._to_numpy(Xs)
+            Xk_np = kutils._to_numpy(Xk)
+            np.testing.assert_allclose(Xk_np.mean(axis=0), 0.0, atol=1e-12)
+            np.testing.assert_allclose(Xk_np.T @ Xk_np, Xs_np.T @ Xs_np, atol=1e-11)
+            np.testing.assert_allclose(Xk_np.T @ P @ Xk_np, Xs_np.T @ P @ Xs_np, atol=1e-11)
+            np.testing.assert_allclose(Xs_np.T @ P @ Xk_np, Xs_np.T @ Xk_np, atol=1e-11)
 
-            for xp_mod, X_dev in (
-                (cp, cp.asarray(X_np, dtype=cp.float64)),
-                (torch, torch.as_tensor(X_np, dtype=torch.float64, device="cuda:0")),
-            ):
-                Xs = kutils._standardize_design(X_dev, xp_mod)
-                Xk = kutils._build_fixed_x_knockoffs(Xs, 7, xp_mod)
-                if xp_mod is torch:
-                    assert Xk.device == X_dev.device
-                else:
-                    assert int(Xk.device.id) == int(X_dev.device.id)
-                Xs_np = kutils._to_numpy(Xs)
-                Xk_np = kutils._to_numpy(Xk)
-                np.testing.assert_allclose(Xk_np.mean(axis=0), 0.0, atol=1e-12)
-                np.testing.assert_allclose(Xk_np.T @ Xk_np, Xs_np.T @ Xs_np, atol=1e-11)
-                np.testing.assert_allclose(Xk_np.T @ P @ Xk_np, Xs_np.T @ P @ Xs_np, atol=1e-11)
-                np.testing.assert_allclose(Xs_np.T @ P @ Xk_np, Xs_np.T @ Xk_np, atol=1e-11)
-
-            # Shift invariance on GPU.
             y_np = np.random.default_rng(99 + n).normal(size=n)
-            for backend_name, conv in (
-                ("cupy", lambda a: cp.asarray(a, dtype=cp.float64)),
-                ("torch", lambda a: torch.as_tensor(a, dtype=torch.float64, device="cuda:0")),
-            ):
-                r1 = fixed_x_knockoff_filter(
-                    conv(X_np), conv(y_np), method="corr_diff",
-                    random_state=7, backend=backend_name,
-                )
-                r2 = fixed_x_knockoff_filter(
-                    conv(X_np), conv(y_np + 50.0), method="corr_diff",
-                    random_state=7, backend=backend_name,
-                )
-                np.testing.assert_allclose(r1.W, r2.W, atol=1e-11)
+            r1 = fixed_x_knockoff_filter(
+                conv(X_np), conv(y_np), method="corr_diff",
+                random_state=7, backend=gpu_backend,
+            )
+            r2 = fixed_x_knockoff_filter(
+                conv(X_np), conv(y_np + 50.0), method="corr_diff",
+                random_state=7, backend=gpu_backend,
+            )
+            np.testing.assert_allclose(r1.W, r2.W, atol=1e-11)
 
-        # n=2*p rejected on both GPU backends.
         X_two = np.array([[-1.0], [1.0]])
         y_two = np.array([-1.0, 1.0])
         with pytest.raises(ValueError, match=r"2 \* n_features \+ 1"):
-            fixed_x_knockoff_filter(cp.asarray(X_two), cp.asarray(y_two), backend="cupy")
-        with pytest.raises(ValueError, match=r"2 \* n_features \+ 1"):
-            fixed_x_knockoff_filter(
-                torch.as_tensor(X_two, dtype=torch.float64, device="cuda:0"),
-                torch.as_tensor(y_two, dtype=torch.float64, device="cuda:0"),
-                backend="torch",
-            )
+            fixed_x_knockoff_filter(conv(X_two), conv(y_two), backend=gpu_backend)
 
     @pytest.mark.parametrize("consumer", ["model_x", "unified", "selector"])
     def test_issue242_torch_cuda_model_x_honors_random_state(self, consumer):

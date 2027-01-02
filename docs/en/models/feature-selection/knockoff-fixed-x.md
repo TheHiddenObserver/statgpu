@@ -110,8 +110,8 @@ projection. This particular construction needs n≥2p+1.
 This is a special simulation design, not a way to repair arbitrary observed X.
 For your own data, obtain and validate a matched X/Xk pair for the observed
 design, including after any intercept/nuisance projection. Replacing measured
-predictors with the QR design changes the analysis; centering an automatically
-generated Xk afterward can destroy the Gram constraints. Neither is a general
+predictors with the QR design changes the analysis; centering an arbitrary
+uncentered Xk afterward can destroy the Gram constraints. Neither is a general
 repair. Passing `Xk` bypasses automatic construction.
 
 Run these blocks in order. Both matrices have shape `(240, 20)` and y has 240

@@ -5,6 +5,7 @@ Lasso regression with full statistical inference and GPU support.
 __all__ = ["Lasso"]
 
 from collections import OrderedDict
+from contextlib import nullcontext
 import hashlib
 import threading
 from typing import Any, Dict, Optional, Tuple, Union
@@ -22,6 +23,7 @@ except Exception:
 
 from statgpu._base import BaseEstimator
 from statgpu.backends import _to_numpy
+from statgpu.backends._utils import _cupy_dev
 from statgpu._config import Device
 from statgpu.cross_validation._base import CVEstimatorBase, kfold_indices as _kfold_indices, batch_mse as _batch_mse_cv
 from statgpu.backends import get_backend
@@ -40,6 +42,7 @@ _NUMBA_CD_DISABLED = str(os.getenv("STATGPU_DISABLE_NUMBA_CD", "0")).strip().low
 
 _LASSO_CV_ALPHA_CACHE_MAXSIZE = int(os.getenv("STATGPU_LASSO_CV_CACHE_SIZE", "64"))
 _LASSO_CV_ALPHA_CACHE: "OrderedDict[Tuple[Any, ...], Dict[str, Any]]" = OrderedDict()
+_DISABLE_LASSO_CV_CACHE = object()
 _LASSO_DEBIASED_M_CACHE_MAXSIZE = int(os.getenv("STATGPU_LASSO_DEBIASED_M_CACHE_SIZE", "16"))
 _LASSO_DEBIASED_M_CACHE: "OrderedDict[Tuple[Any, ...], np.ndarray]" = OrderedDict()
 _LASSO_DEBIASED_M_GPU_HASH_ROW_CHUNK = 1024
@@ -334,7 +337,12 @@ def _clone_lasso_cv_cache_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _lasso_cv_cache_get(cache_key: Optional[Tuple[Any, ...]]) -> Optional[Dict[str, Any]]:
-    if cache_key is None or _LASSO_CV_ALPHA_CACHE_MAXSIZE <= 0:
+    if (
+        cache_key is None
+        or cache_key is False
+        or cache_key is _DISABLE_LASSO_CV_CACHE
+        or _LASSO_CV_ALPHA_CACHE_MAXSIZE <= 0
+    ):
         return None
 
     with _cache_lock:
@@ -346,7 +354,12 @@ def _lasso_cv_cache_get(cache_key: Optional[Tuple[Any, ...]]) -> Optional[Dict[s
 
 
 def _lasso_cv_cache_put(cache_key: Optional[Tuple[Any, ...]], payload: Dict[str, Any]) -> None:
-    if cache_key is None or _LASSO_CV_ALPHA_CACHE_MAXSIZE <= 0:
+    if (
+        cache_key is None
+        or cache_key is False
+        or cache_key is _DISABLE_LASSO_CV_CACHE
+        or _LASSO_CV_ALPHA_CACHE_MAXSIZE <= 0
+    ):
         return
 
     with _cache_lock:
@@ -1223,67 +1236,70 @@ def _fit_lasso_single_alpha_fast(
         # CuPy GPU path
         import cupy as cp
 
-        X_arr = cp.asarray(X)
-        y_arr = cp.asarray(y).reshape(-1)
-        sw = None
+        cupy_dev = _cupy_dev(X)
+        dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+        with dev_ctx:
+            X_arr = cp.asarray(X)
+            y_arr = cp.asarray(y).reshape(-1)
+            sw = None
 
-        if sample_weight is not None:
-            sw = cp.asarray(sample_weight)
-            sqrt_sw = cp.sqrt(sw)
-            X_arr = X_arr * sqrt_sw[:, cp.newaxis]
-            y_arr = y_arr * sqrt_sw
+            if sample_weight is not None:
+                sw = cp.asarray(sample_weight)
+                sqrt_sw = cp.sqrt(sw)
+                X_arr = X_arr * sqrt_sw[:, cp.newaxis]
+                y_arr = y_arr * sqrt_sw
 
-        if bool(fit_intercept):
-            if sw is not None:
-                # Weighted mean on original (pre-sqrt) data
-                X_orig = X_arr / sqrt_sw[:, cp.newaxis]
-                y_orig = y_arr / sqrt_sw
-                w_sum = float(cp.sum(sw))
-                X_mean = cp.sum(X_orig * sw[:, cp.newaxis], axis=0) / w_sum
-                y_mean = float(cp.sum(y_orig * sw)) / w_sum
-                X_centered = X_arr - sqrt_sw[:, cp.newaxis] * X_mean
-                y_centered = y_arr - sqrt_sw * y_mean
+            if bool(fit_intercept):
+                if sw is not None:
+                    # Weighted mean on original (pre-sqrt) data
+                    X_orig = X_arr / sqrt_sw[:, cp.newaxis]
+                    y_orig = y_arr / sqrt_sw
+                    w_sum = float(cp.sum(sw))
+                    X_mean = cp.sum(X_orig * sw[:, cp.newaxis], axis=0) / w_sum
+                    y_mean = float(cp.sum(y_orig * sw)) / w_sum
+                    X_centered = X_arr - sqrt_sw[:, cp.newaxis] * X_mean
+                    y_centered = y_arr - sqrt_sw * y_mean
+                else:
+                    X_mean = cp.mean(X_arr, axis=0)
+                    y_mean = cp.mean(y_arr)
+                    X_centered = X_arr - X_mean
+                    y_centered = y_arr - y_mean
             else:
-                X_mean = cp.mean(X_arr, axis=0)
-                y_mean = cp.mean(y_arr)
-                X_centered = X_arr - X_mean
-                y_centered = y_arr - y_mean
-        else:
-            X_mean = cp.zeros((X_arr.shape[1],), dtype=X_arr.dtype)
-            y_mean = cp.array(0.0, dtype=X_arr.dtype)
-            X_centered = X_arr
-            y_centered = y_arr
+                X_mean = cp.zeros((X_arr.shape[1],), dtype=X_arr.dtype)
+                y_mean = cp.array(0.0, dtype=X_arr.dtype)
+                X_centered = X_arr
+                y_centered = y_arr
 
-        XtX = X_centered.T @ X_centered
-        Xty = X_centered.T @ y_centered
+            XtX = X_centered.T @ X_centered
+            Xty = X_centered.T @ y_centered
 
-        coefs_desc, n_iters = _solve_lasso_path_gpu_from_gram(
-            XtX,
-            Xty,
-            n_samples=int(X_arr.shape[0]),
-            alphas_desc=alpha_vec,
-            max_iter=int(max_iter),
-            tol=float(tol),
-            stopping=str(stopping),
-            lipschitz_L=None,
-            check_every=8,
-        )
+            coefs_desc, n_iters = _solve_lasso_path_gpu_from_gram(
+                XtX,
+                Xty,
+                n_samples=int(X_arr.shape[0]),
+                alphas_desc=alpha_vec,
+                max_iter=int(max_iter),
+                tol=float(tol),
+                stopping=str(stopping),
+                lipschitz_L=None,
+                check_every=8,
+            )
 
-        coef_gpu = coefs_desc[0]
-        if bool(fit_intercept):
-            intercept_gpu = y_mean - X_mean @ coef_gpu
-            intercept = float(cp.asnumpy(intercept_gpu))
-        else:
-            intercept = 0.0
+            coef_gpu = coefs_desc[0]
+            if bool(fit_intercept):
+                intercept_gpu = y_mean - X_mean @ coef_gpu
+                intercept = float(cp.asnumpy(intercept_gpu))
+            else:
+                intercept = 0.0
 
-        coef = np.asarray(cp.asnumpy(coef_gpu), dtype=np.float64)
-        return {
-            "coef": coef,
-            "intercept": float(intercept),
-            "n_iter": int(n_iters[0]),
-            "n_samples": int(X_arr.shape[0]),
-            "n_features": int(X_arr.shape[1]),
-        }
+            coef = np.asarray(cp.asnumpy(coef_gpu), dtype=np.float64)
+            return {
+                "coef": coef,
+                "intercept": float(intercept),
+                "n_iter": int(n_iters[0]),
+                "n_samples": int(X_arr.shape[0]),
+                "n_features": int(X_arr.shape[1]),
+            }
 
     elif is_torch_gpu:
         # Torch GPU path - use FISTA solver directly on GPU tensors
@@ -1638,23 +1654,26 @@ def _select_lasso_alpha_cv_unweighted(
     n_alpha = int(alpha_grid.size)
     n_folds = int(len(folds))
 
-    cache_key_eff = cache_key
-    if cache_key_eff is None and _LASSO_CV_ALPHA_CACHE_MAXSIZE > 0:
-        cache_key_eff = _make_lasso_cv_auto_cache_key(
-            X=X,
-            y=y,
-            sample_weight=sample_weight,
-            alpha_grid=alpha_grid,
-            folds=folds,
-            fit_intercept=bool(fit_intercept),
-            use_gpu=bool(use_gpu),
-            max_iter=int(max_iter),
-            tol=float(tol),
-            cpu_solver=str(cpu_solver),
-            cv_method=str(cv_method),
-            cd_kkt_check_every=requested_cd_kkt_check_every,
-            gpu_cv_mixed_precision=bool(gpu_cv_mixed_precision),
-        )
+    if cache_key is False or cache_key is _DISABLE_LASSO_CV_CACHE:
+        cache_key_eff = None
+    else:
+        cache_key_eff = cache_key
+        if cache_key_eff is None and _LASSO_CV_ALPHA_CACHE_MAXSIZE > 0:
+            cache_key_eff = _make_lasso_cv_auto_cache_key(
+                X=X,
+                y=y,
+                sample_weight=sample_weight,
+                alpha_grid=alpha_grid,
+                folds=folds,
+                fit_intercept=bool(fit_intercept),
+                use_gpu=bool(use_gpu),
+                max_iter=int(max_iter),
+                tol=float(tol),
+                cpu_solver=str(cpu_solver),
+                cv_method=str(cv_method),
+                cd_kkt_check_every=requested_cd_kkt_check_every,
+                gpu_cv_mixed_precision=bool(gpu_cv_mixed_precision),
+            )
 
     cached_details = _lasso_cv_cache_get(cache_key_eff)
     if cached_details is not None:

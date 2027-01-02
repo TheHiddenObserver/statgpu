@@ -295,23 +295,26 @@ def _weighted_select_lasso_alpha_cv(
     n_alpha = int(alpha_grid.size)
     n_folds = int(len(folds))
 
-    cache_key_eff = cache_key
-    if cache_key_eff is None and _lasso_impl._LASSO_CV_ALPHA_CACHE_MAXSIZE > 0:
-        cache_key_eff = _lasso_impl._make_lasso_cv_auto_cache_key(
-            X=X,
-            y=y,
-            sample_weight=sample_weight,
-            alpha_grid=alpha_grid,
-            folds=folds,
-            fit_intercept=bool(fit_intercept),
-            use_gpu=bool(use_gpu),
-            max_iter=int(max_iter),
-            tol=float(tol),
-            cpu_solver=str(cpu_solver),
-            cv_method=str(cv_method),
-            cd_kkt_check_every=requested_cd_kkt,
-            gpu_cv_mixed_precision=bool(gpu_cv_mixed_precision),
-        )
+    if cache_key is False or cache_key is _lasso_impl._DISABLE_LASSO_CV_CACHE:
+        cache_key_eff = None
+    else:
+        cache_key_eff = cache_key
+        if cache_key_eff is None and _lasso_impl._LASSO_CV_ALPHA_CACHE_MAXSIZE > 0:
+            cache_key_eff = _lasso_impl._make_lasso_cv_auto_cache_key(
+                X=X,
+                y=y,
+                sample_weight=sample_weight,
+                alpha_grid=alpha_grid,
+                folds=folds,
+                fit_intercept=bool(fit_intercept),
+                use_gpu=bool(use_gpu),
+                max_iter=int(max_iter),
+                tol=float(tol),
+                cpu_solver=str(cpu_solver),
+                cv_method=str(cv_method),
+                cd_kkt_check_every=requested_cd_kkt,
+                gpu_cv_mixed_precision=bool(gpu_cv_mixed_precision),
+            )
     cached = _lasso_impl._lasso_cv_cache_get(cache_key_eff)
     if cached is not None:
         return cached if return_details else float(cached["alpha"])
