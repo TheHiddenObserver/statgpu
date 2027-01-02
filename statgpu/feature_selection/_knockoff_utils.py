@@ -346,6 +346,16 @@ def _normalize_knockoff_type(knockoff_type: str) -> str:
     raise ValueError("knockoff_type must be one of: 'fixed_x', 'model_x'")
 
 
+def _asarray_on_target(value, xp, cupy_dev, dtype=None):
+    """Convert *value* with *xp*, copying cross-device CuPy arrays onto *cupy_dev*."""
+    if cupy_dev is not None:
+        val_dev = _cupy_dev(value)
+        if val_dev is not None and getattr(val_dev, "id", None) != getattr(cupy_dev, "id", None):
+            if hasattr(xp, "copy"):
+                value = xp.copy(value)
+    return xp.asarray(value, dtype=dtype) if dtype is not None else xp.asarray(value)
+
+
 def _standardize_design(X, xp):
     """Standardize design matrix to unit norm (L2 norm = 1 per column).
 
@@ -356,36 +366,42 @@ def _standardize_design(X, xp):
     but is the conventional scaling for knockoff methods as it ensures the
     knockoff construction is invariant to feature scaling.
     """
-    X = xp.asarray(X, dtype=xp.float64)
-    if X.ndim != 2:
-        raise ValueError("X must be a 2D array")
+    cupy_dev = _cupy_dev(X)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+    with dev_ctx:
+        X = xp.asarray(X, dtype=xp.float64)
+        if X.ndim != 2:
+            raise ValueError("X must be a 2D array")
 
-    X_centered = X - xp.mean(X, axis=0, keepdims=True)
-    scale = xp.sqrt(xp.sum(X_centered * X_centered, axis=0))
-    if bool(xp.any(scale <= 1e-12)):
-        raise ValueError("X contains near-constant columns; knockoff construction is unstable")
+        X_centered = X - xp.mean(X, axis=0, keepdims=True)
+        scale = xp.sqrt(xp.sum(X_centered * X_centered, axis=0))
+        if bool(xp.any(scale <= 1e-12)):
+            raise ValueError("X contains near-constant columns; knockoff construction is unstable")
 
-    return X_centered / scale
+        return X_centered / scale
 
 
 def _standardize_features_unit_variance(X, xp):
-    X_arr = xp.asarray(X, dtype=xp.float64)
-    if X_arr.ndim != 2:
-        raise ValueError("X must be a 2D array")
+    cupy_dev = _cupy_dev(X)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+    with dev_ctx:
+        X_arr = xp.asarray(X, dtype=xp.float64)
+        if X_arr.ndim != 2:
+            raise ValueError("X must be a 2D array")
 
-    n = int(X_arr.shape[0])
-    if n < 2:
-        raise ValueError("model-X knockoff requires at least 2 samples")
+        n = int(X_arr.shape[0])
+        if n < 2:
+            raise ValueError("model-X knockoff requires at least 2 samples")
 
-    X_centered = X_arr - xp.mean(X_arr, axis=0, keepdims=True)
-    if _torch_dev(X_centered) is not None:
-        scale = xp.std(X_centered, axis=0, correction=1)
-    else:
-        scale = xp.std(X_centered, axis=0, ddof=1)
-    if bool(xp.any(scale <= 1e-12)):
-        raise ValueError("X contains near-constant columns; model-X knockoff is unstable")
+        X_centered = X_arr - xp.mean(X_arr, axis=0, keepdims=True)
+        if _torch_dev(X_centered) is not None:
+            scale = xp.std(X_centered, axis=0, correction=1)
+        else:
+            scale = xp.std(X_centered, axis=0, ddof=1)
+        if bool(xp.any(scale <= 1e-12)):
+            raise ValueError("X contains near-constant columns; model-X knockoff is unstable")
 
-    return X_centered / scale
+        return X_centered / scale
 
 
 def _build_fixed_x_knockoffs(X_std, random_state: Optional[int], xp):
@@ -689,13 +705,14 @@ def _corr_diff_statistics(X_std, X_knock, y, xp):
     cupy_dev = _cupy_dev(X_std)
     dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
     with dev_ctx:
-        y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
+        X_knock_dev = _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if y_arr.shape[0] != X_std.shape[0]:
             raise ValueError("y must have the same number of rows as X")
 
         y_centered = y_arr - xp.mean(y_arr)
         score_orig = xp.abs(X_std.T @ y_centered)
-        score_knock = xp.abs(X_knock.T @ y_centered)
+        score_knock = xp.abs(X_knock_dev.T @ y_centered)
         return score_orig - score_knock
 
 
@@ -703,14 +720,15 @@ def _ols_coef_diff_statistics(X_std, X_knock, y, xp, ridge: float = 1e-8):
     cupy_dev = _cupy_dev(X_std)
     dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
     with dev_ctx:
-        y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
+        X_knock_dev = _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if y_arr.shape[0] != X_std.shape[0]:
             raise ValueError("y must have the same number of rows as X")
 
         y_centered = y_arr - xp.mean(y_arr)
         p = int(X_std.shape[1])
 
-        Z = xp.concatenate([X_std, X_knock], axis=1)
+        Z = xp.concatenate([X_std, X_knock_dev], axis=1)
         ridge_f = float(max(0.0, ridge))
 
         if ridge_f > 0.0:
@@ -755,7 +773,12 @@ def _lasso_coef_diff_statistics(
     dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
     with dev_ctx:
-        y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
+        X_knock_dev = (
+            _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
+            if cupy_dev is not None
+            else X_knock
+        )
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
         if y_arr.shape[0] != X_std.shape[0]:
             raise ValueError("y must have the same number of rows as X")
 
@@ -815,13 +838,13 @@ def _lasso_coef_diff_statistics(
         if random_state is not None:
             input_tokens = (
                 _array_identity_token(X_std),
-                _array_identity_token(X_knock),
+                _array_identity_token(X_knock_dev),
                 _array_identity_token(y_arr),
             )
 
         lasso_diff_cache_key = _make_lasso_coef_diff_cache_key(
             X_std=X_std,
-            X_knock=X_knock,
+            X_knock=X_knock_dev,
             y=y_arr,
             random_state=random_state,
             backend_name=backend_name,
@@ -838,7 +861,7 @@ def _lasso_coef_diff_statistics(
         if cached_w is not None:
             return xp_asarray(cached_w, dtype=xp.float64, xp=xp, ref_arr=X_std)
 
-        Z = xp.concatenate([X_std, X_knock], axis=1)
+        Z = xp.concatenate([X_std, X_knock_dev], axis=1)
 
         # Knockpy-style symmetry preservation: permute [X, Xk] jointly, then undo at the end.
         inds, rev_inds = _random_permutation_inds(2 * p, random_state=random_state)

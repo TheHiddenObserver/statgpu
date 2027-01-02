@@ -560,9 +560,10 @@ def _cupy_dev(arr):
     """Extract a CuPy device by duck type without importing CuPy eagerly."""
     if arr is None or not hasattr(arr, "device"):
         return None
-    mod = getattr(type(arr), "__module__", None)
-    if isinstance(mod, str) and (mod == "cupy" or mod.startswith("cupy.")):
-        return arr.device
+    for cls in type(arr).__mro__:
+        mod = getattr(cls, "__module__", None)
+        if isinstance(mod, str) and (mod == "cupy" or mod.startswith("cupy.")):
+            return arr.device
     return None
 
 
@@ -627,23 +628,33 @@ def _array_content_token(
     ):
         torch = _ensure_torch()
         if torch is not None and isinstance(x, torch.Tensor):
-            if getattr(x, "layout", torch.strided) != torch.strided:
+            if (
+                getattr(x, "layout", torch.strided) != torch.strided
+                or getattr(x, "is_nested", False)
+                or getattr(getattr(x, "device", None), "type", "") == "meta"
+            ):
                 return None
-            size = int(x.numel())
+            try:
+                size = int(x.numel())
+                shape = tuple(int(v) for v in x.shape)
+            except (TypeError, RuntimeError, NotImplementedError):
+                return None
             if size > max_elems:
                 return None
-            shape = tuple(int(v) for v in x.shape)
             dtype_str = str(x.dtype)
             dev_str = str(x.device)
             hasher = hashlib.blake2b(digest_size=32)
 
             def _update_torch_chunk(chunk) -> bool:
-                part = chunk.detach()
-                if hasattr(part, "resolve_neg"):
-                    part = part.resolve_neg()
-                if hasattr(part, "resolve_conj"):
-                    part = part.resolve_conj()
-                cpu_part = part.contiguous().cpu()
+                try:
+                    part = chunk.detach()
+                    if hasattr(part, "resolve_neg"):
+                        part = part.resolve_neg()
+                    if hasattr(part, "resolve_conj"):
+                        part = part.resolve_conj()
+                    cpu_part = part.contiguous().cpu()
+                except (TypeError, RuntimeError, NotImplementedError):
+                    return False
                 try:
                     raw = cpu_part.numpy().tobytes()
                 except (TypeError, RuntimeError):

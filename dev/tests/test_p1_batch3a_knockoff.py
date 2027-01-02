@@ -21,7 +21,9 @@ from statgpu import (
     knockoff_filter,
     model_x_knockoff_filter,
 )
-from statgpu.backends._utils import _array_content_token
+from statgpu.backends._utils import _array_content_token, _cupy_dev
+from statgpu.backends._validation import check_finite
+from statgpu.feature_selection import _knockoff as kmod
 from statgpu.feature_selection import _knockoff_utils as kutils
 from statgpu.linear_model.wrappers import _lasso
 
@@ -692,16 +694,336 @@ class TestIssue211ContentKeyedCaches:
             f8 = torch.tensor([1.0, 2.0], dtype=torch.float64).to(torch.float8_e5m2)
             assert _array_content_token(f8) is not None
 
-        # Negated / conjugated views resolve properly.
+        # Negated / conjugated views (including lazy negative-bit views) resolve properly.
         c = torch.tensor([1.0 + 2.0j, 3.0 - 4.0j], dtype=torch.complex128)
         assert _array_content_token(c.conj()) != _array_content_token(c)
-        assert _array_content_token(t.neg()) != tok
+        lazy_neg_imag = c.conj().imag
+        assert bool(lazy_neg_imag.is_neg())
+        assert _array_content_token(lazy_neg_imag) != _array_content_token(c.imag)
+        assert _array_content_token(lazy_neg_imag) == _array_content_token(-c.imag)
+        if hasattr(torch, "_neg_view"):
+            lazy_neg = torch._neg_view(t)
+            assert bool(lazy_neg.is_neg())
+            assert _array_content_token(lazy_neg) != tok
+            assert _array_content_token(lazy_neg) == _array_content_token(-t)
 
-        # Sparse non-strided tensor cleanly bypasses cache.
+        # Sparse non-strided and meta-device tensors cleanly bypass cache.
         idx = torch.tensor([[0, 1], [1, 0]])
         vals = torch.tensor([1.0, 2.0], dtype=torch.float64)
         sparse = torch.sparse_coo_tensor(idx, vals, (2, 2))
         assert _array_content_token(sparse) is None
+        meta_tensor = torch.empty((2, 2), dtype=torch.float64, device="meta")
+        assert _array_content_token(meta_tensor) is None
+
+    def test_cupy_dev_mro_and_non_current_device_context_hygiene(self, monkeypatch):
+        # F2: _cupy_dev walks MRO for cupy subclasses and excludes cupyx / __module__=None.
+        class _FakeDevice:
+            def __init__(self, dev_id: int, state: dict):
+                self.id = dev_id
+                self._state = state
+                self._prev = []
+
+            def __enter__(self):
+                self._prev.append(self._state["current"])
+                self._state["current"] = self.id
+                self._state["entries"] += 1
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self._state["current"] = self._prev.pop()
+                return False
+
+        dev_state = {"current": 0, "entries": 0}
+        dev1 = _FakeDevice(1, dev_state)
+
+        FakeCupyBase = type("FakeCupyArrayBase", (), {"__module__": "cupy._core.core"})
+
+        class FakeCupyArray(FakeCupyBase):
+            """Subclass defined outside cupy.* to test MRO detection + strict device checks."""
+
+            def __init__(self, arr, device):
+                self._arr = np.asarray(arr, dtype=np.float64)
+                self.device = device
+                self.shape = self._arr.shape
+                self.ndim = self._arr.ndim
+                self.dtype = self._arr.dtype
+                self.size = self._arr.size
+
+            def _check_dev(self):
+                if dev_state["current"] != self.device.id:
+                    raise ValueError(
+                        f"Array device {self.device.id} must match current device {dev_state['current']}"
+                    )
+
+            def get(self):
+                return self._arr.copy()
+
+            def reshape(self, *shape):
+                self._check_dev()
+                return FakeCupyArray(self._arr.reshape(*shape), self.device)
+
+            @property
+            def T(self):
+                self._check_dev()
+                return FakeCupyArray(self._arr.T, self.device)
+
+            def __matmul__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else np.asarray(other)
+                if isinstance(other, FakeCupyArray):
+                    other._check_dev()
+                return FakeCupyArray(self._arr @ rhs, self.device)
+
+            def __sub__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else other
+                return FakeCupyArray(self._arr - rhs, self.device)
+
+            def __add__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else other
+                return FakeCupyArray(self._arr + rhs, self.device)
+
+            def __mul__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else other
+                return FakeCupyArray(self._arr * rhs, self.device)
+
+            def __rmul__(self, other):
+                self._check_dev()
+                return FakeCupyArray(other * self._arr, self.device)
+
+            def __truediv__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else other
+                return FakeCupyArray(self._arr / rhs, self.device)
+
+            def __ge__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else other
+                return FakeCupyArray(self._arr >= rhs, self.device)
+
+            def __le__(self, other):
+                self._check_dev()
+                rhs = other._arr if isinstance(other, FakeCupyArray) else other
+                return FakeCupyArray(self._arr <= rhs, self.device)
+
+            def __getitem__(self, item):
+                self._check_dev()
+                if isinstance(item, tuple):
+                    idx = tuple(
+                        part._arr.astype(np.int64) if isinstance(part, FakeCupyArray) else part
+                        for part in item
+                    )
+                elif isinstance(item, FakeCupyArray):
+                    item._check_dev()
+                    idx = item._arr.astype(np.int64)
+                else:
+                    idx = item
+                return FakeCupyArray(self._arr[idx], self.device)
+
+            def all(self):
+                self._check_dev()
+                return np.asarray(self._arr.all())
+
+            def item(self):
+                self._check_dev()
+                return self._arr.item()
+
+            def __float__(self):
+                self._check_dev()
+                return float(self._arr)
+
+            def __bool__(self):
+                self._check_dev()
+                return bool(self._arr)
+
+        CupxObj = type("CupxObj", (), {"__module__": "cupyx.scipy.sparse", "device": dev1})
+        NoModObj = type("NoModObj", (), {"__module__": None, "device": dev1})
+        assert _cupy_dev(FakeCupyArray(np.ones((2, 2)), dev1)) is dev1
+        assert _cupy_dev(CupxObj()) is None
+        assert _cupy_dev(NoModObj()) is None
+
+        def _unwrap(x):
+            if isinstance(x, FakeCupyArray):
+                x._check_dev()
+                return x._arr
+            return np.asarray(x)
+
+        class _FakeLinalg:
+            @staticmethod
+            def eigvalsh(a):
+                return FakeCupyArray(np.linalg.eigvalsh(_unwrap(a)), dev1)
+
+            @staticmethod
+            def eigh(a):
+                vals, vecs = np.linalg.eigh(_unwrap(a))
+                return FakeCupyArray(vals, dev1), FakeCupyArray(vecs, dev1)
+
+            @staticmethod
+            def solve(a, b):
+                return FakeCupyArray(np.linalg.solve(_unwrap(a), _unwrap(b)), dev1)
+
+            @staticmethod
+            def lstsq(a, b, rcond=None):
+                return (FakeCupyArray(np.linalg.lstsq(_unwrap(a), _unwrap(b), rcond=rcond)[0], dev1),)
+
+            @staticmethod
+            def qr(a, mode="reduced"):
+                q, r = np.linalg.qr(_unwrap(a), mode=mode)
+                return FakeCupyArray(q, dev1), FakeCupyArray(r, dev1)
+
+        class _FakeRandomState:
+            def __init__(self, seed):
+                self._rng = np.random.default_rng(int(seed))
+
+            def standard_normal(self, size, dtype=None):
+                if dev_state["current"] != 1:
+                    raise ValueError("Random draw must execute on target device 1")
+                return FakeCupyArray(self._rng.standard_normal(size=size), dev1)
+
+        class _FakeCupyModule:
+            __name__ = "cupy"
+            float64 = np.float64
+            int64 = np.int64
+            linalg = _FakeLinalg
+
+            class random:
+                RandomState = _FakeRandomState
+
+            @staticmethod
+            def asarray(val, dtype=None):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.asarray executed on wrong device")
+                arr = val._arr if isinstance(val, FakeCupyArray) else np.asarray(val)
+                if dtype is not None:
+                    arr = arr.astype(dtype)
+                return FakeCupyArray(arr, dev1)
+
+            @staticmethod
+            def copy(val):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.copy executed on wrong device")
+                return FakeCupyArray(_unwrap(val).copy(), dev1)
+
+            @staticmethod
+            def eye(n, dtype=np.float64):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.eye executed on wrong device")
+                return FakeCupyArray(np.eye(n, dtype=dtype), dev1)
+
+            @staticmethod
+            def full(shape, fill_value, dtype=np.float64):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.full executed on wrong device")
+                return FakeCupyArray(np.full(shape, fill_value, dtype=dtype), dev1)
+
+            @staticmethod
+            def mean(a, axis=None, keepdims=False):
+                return FakeCupyArray(np.mean(_unwrap(a), axis=axis, keepdims=keepdims), dev1)
+
+            @staticmethod
+            def std(a, axis=None, ddof=0):
+                return FakeCupyArray(np.std(_unwrap(a), axis=axis, ddof=ddof), dev1)
+
+            @staticmethod
+            def sum(a, axis=None):
+                return FakeCupyArray(np.sum(_unwrap(a), axis=axis), dev1)
+
+            @staticmethod
+            def sqrt(a):
+                return FakeCupyArray(np.sqrt(_unwrap(a)), dev1)
+
+            @staticmethod
+            def abs(a):
+                return FakeCupyArray(np.abs(_unwrap(a)), dev1)
+
+            @staticmethod
+            def min(a):
+                return FakeCupyArray(np.min(_unwrap(a)), dev1)
+
+            @staticmethod
+            def any(a):
+                return FakeCupyArray(np.any(_unwrap(a)), dev1)
+
+            @staticmethod
+            def clip(a, a_min, a_max):
+                return FakeCupyArray(np.clip(_unwrap(a), a_min, a_max), dev1)
+
+            @staticmethod
+            def diag(a):
+                return FakeCupyArray(np.diag(_unwrap(a)), dev1)
+
+            @staticmethod
+            def trace(a):
+                return FakeCupyArray(np.trace(_unwrap(a)), dev1)
+
+            @staticmethod
+            def concatenate(seq, axis=0):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.concatenate executed on wrong device")
+                return FakeCupyArray(np.concatenate([_unwrap(s) for s in seq], axis=axis), dev1)
+
+            @staticmethod
+            def where(cond):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.where executed on wrong device")
+                return (FakeCupyArray(np.where(_unwrap(cond))[0], dev1),)
+
+            @staticmethod
+            def isfinite(a):
+                if dev_state["current"] != 1:
+                    raise ValueError("cupy.isfinite executed on wrong device")
+                return FakeCupyArray(np.isfinite(_unwrap(a)), dev1)
+
+        fake_cp = _FakeCupyModule()
+        monkeypatch.setitem(sys.modules, "cupy", fake_cp)
+        monkeypatch.setattr(kmod, "_get_xp", lambda name: fake_cp if name == "cupy" else np)
+
+        # Build strong-signal data so a finite threshold is selected (exercising xp.where).
+        rng = np.random.default_rng(273)
+        n, p = 80, 10
+        X_np = rng.normal(size=(n, p))
+        beta = np.zeros(p)
+        beta[:6] = [8.0, -7.0, 6.0, -5.0, 4.0, -3.0]
+        y_np = 2.0 + X_np @ beta + rng.normal(scale=0.1, size=n)
+
+        X_d1 = FakeCupyArray(X_np, dev1)
+        y_d1 = FakeCupyArray(y_np, dev1)
+        assert dev_state["current"] == 0
+
+        # check_finite must enter dev1 context.
+        check_finite(X_d1, name="X")
+        assert dev_state["current"] == 0 and dev_state["entries"] >= 1
+
+        # Fixed-X filter (standardize + build + corr_diff + xp.where) on non-current device 1.
+        res_fx = fixed_x_knockoff_filter(
+            X_d1, y_d1, q=0.2, method="corr_diff", random_state=7, backend="cupy"
+        )
+        assert np.isfinite(res_fx.threshold) and res_fx.selected_features.size >= 5
+        assert dev_state["current"] == 0
+
+        # OLS statistic on non-current device 1.
+        res_ols = fixed_x_knockoff_filter(
+            X_d1, y_d1, q=0.2, method="ols_coef_diff", random_state=7, backend="cupy"
+        )
+        assert np.isfinite(res_ols.W).all() and dev_state["current"] == 0
+
+        # Model-X filter (standardize_unit_variance + multi-draw build + W averaging + xp.where).
+        res_mx = model_x_knockoff_filter(
+            X_d1, y_d1, q=0.2, method="corr_diff", modelx_draws=3, random_state=7, backend="cupy"
+        )
+        assert np.isfinite(res_mx.threshold) and res_mx.selected_features.size >= 5
+        assert dev_state["current"] == 0
+
+        # Selector fit + transform on non-current device 1.
+        sel = KnockoffSelector(
+            knockoff_type="fixed_x", q=0.2, method="corr_diff", random_state=7, backend="cupy"
+        ).fit(X_d1, y_d1)
+        Xt = sel.transform(X_d1)
+        assert isinstance(Xt, FakeCupyArray)
+        assert Xt.shape == (n, sel.selected_features_.size)
+        assert dev_state["current"] == 0
 
 
 # =============================================================================

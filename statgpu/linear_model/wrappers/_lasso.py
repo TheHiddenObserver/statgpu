@@ -23,7 +23,7 @@ except Exception:
 
 from statgpu._base import BaseEstimator
 from statgpu.backends import _to_numpy
-from statgpu.backends._utils import _cupy_dev
+from statgpu.backends._utils import _cupy_asarray_on_device, _cupy_dev
 from statgpu._config import Device
 from statgpu.cross_validation._base import CVEstimatorBase, kfold_indices as _kfold_indices, batch_mse as _batch_mse_cv
 from statgpu.backends import get_backend
@@ -336,7 +336,7 @@ def _clone_lasso_cv_cache_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _lasso_cv_cache_get(cache_key: Optional[Tuple[Any, ...]]) -> Optional[Dict[str, Any]]:
+def _lasso_cv_cache_get(cache_key: Any) -> Optional[Dict[str, Any]]:
     if (
         cache_key is None
         or cache_key is False
@@ -353,7 +353,7 @@ def _lasso_cv_cache_get(cache_key: Optional[Tuple[Any, ...]]) -> Optional[Dict[s
         return _clone_lasso_cv_cache_payload(cached)
 
 
-def _lasso_cv_cache_put(cache_key: Optional[Tuple[Any, ...]], payload: Dict[str, Any]) -> None:
+def _lasso_cv_cache_put(cache_key: Any, payload: Dict[str, Any]) -> None:
     if (
         cache_key is None
         or cache_key is False
@@ -1239,12 +1239,21 @@ def _fit_lasso_single_alpha_fast(
         cupy_dev = _cupy_dev(X)
         dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
         with dev_ctx:
-            X_arr = cp.asarray(X)
-            y_arr = cp.asarray(y).reshape(-1)
-            sw = None
+            if cupy_dev is not None:
+                target_id = int(cupy_dev.id)
+                X_arr = _cupy_asarray_on_device(X, target_id)
+                y_arr = _cupy_asarray_on_device(y, target_id).reshape(-1)
+                sw = (
+                    _cupy_asarray_on_device(sample_weight, target_id)
+                    if sample_weight is not None
+                    else None
+                )
+            else:
+                X_arr = cp.asarray(X)
+                y_arr = cp.asarray(y).reshape(-1)
+                sw = cp.asarray(sample_weight) if sample_weight is not None else None
 
-            if sample_weight is not None:
-                sw = cp.asarray(sample_weight)
+            if sw is not None:
                 sqrt_sw = cp.sqrt(sw)
                 X_arr = X_arr * sqrt_sw[:, cp.newaxis]
                 y_arr = y_arr * sqrt_sw
@@ -1505,7 +1514,7 @@ def _select_lasso_alpha_cv_unweighted(
     cd_kkt_check_every: Optional[int] = None,
     gpu_cv_mixed_precision: bool = True,
     return_details: bool = False,
-    cache_key: Optional[Tuple[Any, ...]] = None,
+    cache_key: Any = None,
 ):
     """
     Select alpha via K-fold CV using statgpu's own Lasso implementation.

@@ -152,8 +152,8 @@ successful fit before treating its output as a result for the new data.
 To put these principles into practice, follow the
 [Fixed-X tutorial](knockoff-fixed-x.md): construct a controlled, centered QR
 pair, verify all matched-pair Gram conditions, generate a Gaussian response,
-and apply the filter and selector. The n≥2p+1 requirement belongs to this
-special simulation; the QR design must not replace measured predictors.
+and apply the filter and selector. The QR design is a special simulation
+requiring n≥2p+1 and must not replace measured predictors.
 The separate [Model-X example](knockoff-model-x.md) starts from a known
 independent Gaussian feature distribution and allows a nonlinear response.
 

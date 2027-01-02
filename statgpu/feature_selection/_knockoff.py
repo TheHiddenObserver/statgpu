@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from statgpu.backends._utils import _cupy_dev
 from statgpu.feature_selection import _knockoff_utils as _kutils
 from statgpu.backends._validation import check_finite
 from statgpu.feature_selection._knockoff_utils import (
+    _asarray_on_target,
     _build_fixed_x_knockoffs,
     _build_model_x_knockoffs,
     _build_model_x_knockoffs_knockpy_compat,
@@ -364,45 +367,53 @@ def fixed_x_knockoff_filter(
     backend_name = _resolve_backend(backend, X, y, Xk)
     xp = _get_xp(backend_name)
 
-    X_arr = xp.asarray(X, dtype=xp.float64)
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if X_arr.ndim != 2:
-        raise ValueError("X must be a 2D array")
-    if y_arr.shape[0] != X_arr.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
-
-    if Xk is None:
-        X_work = _standardize_design(X_arr, xp)
-        X_knock = _build_fixed_x_knockoffs(X_work, random_state=random_state, xp=xp)
-        xk_source = "generated_fixed_x"
-    else:
-        X_work = X_arr
-        X_knock = xp.asarray(Xk, dtype=xp.float64)
-        if X_knock.shape != X_work.shape:
-            raise ValueError("Xk must have the same shape as X")
-        xk_source = "provided"
-
-    W_xp, method_n = _compute_w_statistics(
-        X_work,
-        X_knock,
-        y_arr,
-        method=method,
-        xp=xp,
-        random_state=random_state,
-        backend_name=backend_name,
-        lasso_cv_impl=lasso_impl,
-        lasso_fast_profile=lasso_profile,
-        lasso_knockpy_style=(compat == "knockpy"),
+    cupy_dev = (
+        (_cupy_dev(X) or _cupy_dev(y) or _cupy_dev(Xk))
+        if backend_name == "cupy"
+        else None
     )
-    threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_xp, q=q_f, offset=offset)
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
-    if np.isfinite(threshold):
-        selected_xp = xp.where(W_xp >= threshold)[0]
-    else:
-        selected_xp = xp.asarray([], dtype=xp.int64)
+    with dev_ctx:
+        X_arr = _asarray_on_target(X, xp, cupy_dev, dtype=xp.float64)
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
+        if X_arr.ndim != 2:
+            raise ValueError("X must be a 2D array")
+        if y_arr.shape[0] != X_arr.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    W = _to_numpy(W_xp).astype(np.float64, copy=False)
-    selected = _to_numpy(selected_xp).astype(np.int64, copy=False)
+        if Xk is None:
+            X_work = _standardize_design(X_arr, xp)
+            X_knock = _build_fixed_x_knockoffs(X_work, random_state=random_state, xp=xp)
+            xk_source = "generated_fixed_x"
+        else:
+            X_work = X_arr
+            X_knock = _asarray_on_target(Xk, xp, cupy_dev, dtype=xp.float64)
+            if X_knock.shape != X_work.shape:
+                raise ValueError("Xk must have the same shape as X")
+            xk_source = "provided"
+
+        W_xp, method_n = _compute_w_statistics(
+            X_work,
+            X_knock,
+            y_arr,
+            method=method,
+            xp=xp,
+            random_state=random_state,
+            backend_name=backend_name,
+            lasso_cv_impl=lasso_impl,
+            lasso_fast_profile=lasso_profile,
+            lasso_knockpy_style=(compat == "knockpy"),
+        )
+        threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_xp, q=q_f, offset=offset)
+
+        if np.isfinite(threshold):
+            selected_xp = xp.where(W_xp >= threshold)[0]
+        else:
+            selected_xp = xp.asarray([], dtype=xp.int64)
+
+        W = _to_numpy(W_xp).astype(np.float64, copy=False)
+        selected = _to_numpy(selected_xp).astype(np.int64, copy=False)
 
     return KnockoffResult(
         knockoff_type="fixed_x",
@@ -501,50 +512,165 @@ def model_x_knockoff_filter(
     backend_name = _resolve_backend(backend, X, y, Xk)
     xp = _get_xp(backend_name)
 
-    X_arr = xp.asarray(X, dtype=xp.float64)
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if X_arr.ndim != 2:
-        raise ValueError("X must be a 2D array")
-    if y_arr.shape[0] != X_arr.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
-
-    method_key = str(method).strip().lower()
-    default_draws = (
-        5
-        if method_key in ("ols_coef_diff", "ols", "coef_diff", "lasso_coef_diff", "lasso", "lasso_diff")
-        else 3
+    cupy_dev = (
+        (_cupy_dev(X) or _cupy_dev(y) or _cupy_dev(Xk))
+        if backend_name == "cupy"
+        else None
     )
-    validated_draws = _validate_optional_positive_int(modelx_draws, "modelx_draws")
+    dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
 
-    if compat == "knockpy":
-        # Preserve backend-native execution when caller supplies Xk and explicitly
-        # asks for statgpu CV implementation under knockpy-compatible lasso settings.
-        if Xk is not None and lasso_impl == "statgpu":
-            X_knock = xp.asarray(Xk, dtype=xp.float64)
-            if X_knock.shape != X_arr.shape:
-                raise ValueError("Xk must have the same shape as X")
+    with dev_ctx:
+        X_arr = _asarray_on_target(X, xp, cupy_dev, dtype=xp.float64)
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
+        if X_arr.ndim != 2:
+            raise ValueError("X must be a 2D array")
+        if y_arr.shape[0] != X_arr.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-            W_xp, method_n = _compute_w_statistics(
-                X_arr,
-                X_knock,
-                y_arr,
-                method=method,
-                xp=xp,
-                random_state=random_state,
-                backend_name=backend_name,
-                lasso_cv_impl=lasso_impl,
-                lasso_fast_profile=lasso_profile,
-                lasso_knockpy_style=True,
-            )
-            threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_xp, q=q_f, offset=offset)
+        method_key = str(method).strip().lower()
+        default_draws = (
+            5
+            if method_key in ("ols_coef_diff", "ols", "coef_diff", "lasso_coef_diff", "lasso", "lasso_diff")
+            else 3
+        )
+        validated_draws = _validate_optional_positive_int(modelx_draws, "modelx_draws")
+
+        if compat == "knockpy":
+            # Preserve backend-native execution when caller supplies Xk and explicitly
+            # asks for statgpu CV implementation under knockpy-compatible lasso settings.
+            if Xk is not None and lasso_impl == "statgpu":
+                X_knock = _asarray_on_target(Xk, xp, cupy_dev, dtype=xp.float64)
+                if X_knock.shape != X_arr.shape:
+                    raise ValueError("Xk must have the same shape as X")
+
+                W_xp, method_n = _compute_w_statistics(
+                    X_arr,
+                    X_knock,
+                    y_arr,
+                    method=method,
+                    xp=xp,
+                    random_state=random_state,
+                    backend_name=backend_name,
+                    lasso_cv_impl=lasso_impl,
+                    lasso_fast_profile=lasso_profile,
+                    lasso_knockpy_style=True,
+                )
+                threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_xp, q=q_f, offset=offset)
+
+                if np.isfinite(threshold):
+                    selected_xp = xp.where(W_xp >= threshold)[0]
+                else:
+                    selected_xp = xp.asarray([], dtype=xp.int64)
+
+                W_np = _to_numpy(W_xp).astype(np.float64, copy=False)
+                selected = _to_numpy(selected_xp).astype(np.int64, copy=False)
+
+                return KnockoffResult(
+                    knockoff_type="model_x",
+                    selected_features=selected,
+                    W=W_np,
+                    threshold=float(threshold),
+                    q=float(q_f),
+                    estimated_fdr=float(fdr_hat),
+                    q_trajectory=trajectory,
+                    method=method_n,
+                    fdr_control="knockoff_plus" if offset == 1 else "knockoff",
+                    random_state=random_state,
+                    backend=backend_name,
+                    metadata={
+                        "n_samples": int(X_arr.shape[0]),
+                        "n_features": int(X_arr.shape[1]),
+                        "offset": int(offset),
+                        "n_modelx_draws": 1,
+                        "compat_mode": compat,
+                        "lasso_cv_impl": lasso_impl,
+                        "lasso_fast_profile": lasso_profile,
+                        "modelx_shrinkage": None,
+                        "modelx_smatrix_method": None,
+                        "knockpy_sampler": knockpy_sampler,
+                        "knockpy_sampler_method": knockpy_sampler_method,
+                        "xk_source": "provided",
+                    },
+                )
+
+            X_np = np.asarray(_to_numpy(X_arr), dtype=np.float64)
+            y_np = np.asarray(_to_numpy(y_arr), dtype=np.float64).reshape(-1)
+
+            draw_specs = []
+            if Xk is not None:
+                Xk_np = np.asarray(_to_numpy(Xk), dtype=np.float64)
+                if Xk_np.shape != X_np.shape:
+                    raise ValueError("Xk must have the same shape as X")
+                draw_specs.append((Xk_np, random_state, {"xk_source": "provided"}))
+            else:
+                if knockpy_sampler is not None:
+                    Xk_draw = knockpy_sampler_dispatch(
+                        knockpy_sampler,
+                        X_np,
+                        method=knockpy_sampler_method,
+                        y=y_np,
+                        random_state=random_state,
+                    )
+                    if Xk_draw is None:
+                        raise NotImplementedError(
+                            "Selected knockpy sampler interface is a placeholder (pass). "
+                            "Implement the sampler before enabling this route."
+                        )
+                    Xk_draw = np.asarray(Xk_draw, dtype=np.float64)
+                    if Xk_draw.shape != X_np.shape:
+                        raise ValueError("Dispatched knockoff matrix must have the same shape as X")
+                    draw_specs.append(
+                        (
+                            Xk_draw,
+                            random_state,
+                            {
+                                "xk_source": "generated_model_x_dispatch",
+                                "knockpy_sampler": str(knockpy_sampler),
+                                "knockpy_sampler_method": None
+                                if knockpy_sampler_method is None
+                                else str(knockpy_sampler_method),
+                            },
+                        )
+                    )
+                else:
+                    n_modelx_draws = default_draws if validated_draws is None else validated_draws
+                    for draw_idx in range(n_modelx_draws):
+                        draw_seed = _model_x_draw_seed(random_state, draw_idx)
+                        Xk_draw, draw_meta = _build_model_x_knockoffs_knockpy_compat(
+                            X_np,
+                            random_state=draw_seed,
+                            modelx_shrinkage=modelx_shrinkage,
+                            modelx_smatrix_method=modelx_smatrix_method,
+                        )
+                        draw_specs.append((Xk_draw, draw_seed, draw_meta))
+
+            W_acc = None
+            method_n = "corr_diff"
+            model_meta: Dict[str, Any] = {"xk_source": "generated_model_x"}
+            for Xk_draw, draw_seed, draw_meta in draw_specs:
+                W_draw, method_n = _compute_w_statistics(
+                    X_np,
+                    Xk_draw,
+                    y_np,
+                    method=method,
+                    xp=np,
+                    random_state=draw_seed,
+                    backend_name="numpy",
+                    lasso_cv_impl=lasso_impl,
+                    lasso_fast_profile=lasso_profile,
+                    lasso_knockpy_style=True,
+                )
+                W_acc = W_draw if W_acc is None else (W_acc + W_draw)
+                model_meta.update(draw_meta)
+
+            n_modelx_draws = int(len(draw_specs))
+            W_np = np.asarray(W_acc / float(n_modelx_draws), dtype=np.float64)
+            threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_np, q=q_f, offset=offset)
 
             if np.isfinite(threshold):
-                selected_xp = xp.where(W_xp >= threshold)[0]
+                selected = np.where(W_np >= threshold)[0].astype(np.int64, copy=False)
             else:
-                selected_xp = xp.asarray([], dtype=xp.int64)
-
-            W_np = _to_numpy(W_xp).astype(np.float64, copy=False)
-            selected = _to_numpy(selected_xp).astype(np.int64, copy=False)
+                selected = np.asarray([], dtype=np.int64)
 
             return KnockoffResult(
                 knockoff_type="model_x",
@@ -557,199 +683,92 @@ def model_x_knockoff_filter(
                 method=method_n,
                 fdr_control="knockoff_plus" if offset == 1 else "knockoff",
                 random_state=random_state,
-                backend=backend_name,
+                backend="numpy",
                 metadata={
-                    "n_samples": int(X_arr.shape[0]),
-                    "n_features": int(X_arr.shape[1]),
+                    "n_samples": int(X_np.shape[0]),
+                    "n_features": int(X_np.shape[1]),
                     "offset": int(offset),
-                    "n_modelx_draws": 1,
+                    "n_modelx_draws": int(n_modelx_draws),
                     "compat_mode": compat,
                     "lasso_cv_impl": lasso_impl,
                     "lasso_fast_profile": lasso_profile,
-                    "modelx_shrinkage": None,
-                    "modelx_smatrix_method": None,
+                    "modelx_shrinkage": str(modelx_shrinkage),
+                    "modelx_smatrix_method": str(modelx_smatrix_method),
                     "knockpy_sampler": knockpy_sampler,
                     "knockpy_sampler_method": knockpy_sampler_method,
-                    "xk_source": "provided",
+                    **model_meta,
                 },
             )
 
-        X_np = np.asarray(_to_numpy(X_arr), dtype=np.float64)
-        y_np = np.asarray(_to_numpy(y_arr), dtype=np.float64).reshape(-1)
-
-        draw_specs = []
+        # statgpu default path
         if Xk is not None:
-            Xk_np = np.asarray(_to_numpy(Xk), dtype=np.float64)
-            if Xk_np.shape != X_np.shape:
+            X_work = X_arr
+            X_knock = _asarray_on_target(Xk, xp, cupy_dev, dtype=xp.float64)
+            if X_knock.shape != X_work.shape:
                 raise ValueError("Xk must have the same shape as X")
-            draw_specs.append((Xk_np, random_state, {"xk_source": "provided"}))
-        else:
-            if knockpy_sampler is not None:
-                Xk_draw = knockpy_sampler_dispatch(
-                    knockpy_sampler,
-                    X_np,
-                    method=knockpy_sampler_method,
-                    y=y_np,
-                    random_state=random_state,
-                )
-                if Xk_draw is None:
-                    raise NotImplementedError(
-                        "Selected knockpy sampler interface is a placeholder (pass). "
-                        "Implement the sampler before enabling this route."
-                    )
-                Xk_draw = np.asarray(Xk_draw, dtype=np.float64)
-                if Xk_draw.shape != X_np.shape:
-                    raise ValueError("Dispatched knockoff matrix must have the same shape as X")
-                draw_specs.append(
-                    (
-                        Xk_draw,
-                        random_state,
-                        {
-                            "xk_source": "generated_model_x_dispatch",
-                            "knockpy_sampler": str(knockpy_sampler),
-                            "knockpy_sampler_method": None
-                            if knockpy_sampler_method is None
-                            else str(knockpy_sampler_method),
-                        },
-                    )
-                )
-            else:
-                n_modelx_draws = default_draws if validated_draws is None else validated_draws
-                for draw_idx in range(n_modelx_draws):
-                    draw_seed = _model_x_draw_seed(random_state, draw_idx)
-                    Xk_draw, draw_meta = _build_model_x_knockoffs_knockpy_compat(
-                        X_np,
-                        random_state=draw_seed,
-                        modelx_shrinkage=modelx_shrinkage,
-                        modelx_smatrix_method=modelx_smatrix_method,
-                    )
-                    draw_specs.append((Xk_draw, draw_seed, draw_meta))
 
-        W_acc = None
-        method_n = "corr_diff"
-        model_meta: Dict[str, Any] = {"xk_source": "generated_model_x"}
-        for Xk_draw, draw_seed, draw_meta in draw_specs:
-            W_draw, method_n = _compute_w_statistics(
-                X_np,
-                Xk_draw,
-                y_np,
-                method=method,
-                xp=np,
-                random_state=draw_seed,
-                backend_name="numpy",
-                lasso_cv_impl=lasso_impl,
-                lasso_fast_profile=lasso_profile,
-                lasso_knockpy_style=True,
-            )
-            W_acc = W_draw if W_acc is None else (W_acc + W_draw)
-            model_meta.update(draw_meta)
-
-        n_modelx_draws = int(len(draw_specs))
-        W_np = np.asarray(W_acc / float(n_modelx_draws), dtype=np.float64)
-        threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_np, q=q_f, offset=offset)
-
-        if np.isfinite(threshold):
-            selected = np.where(W_np >= threshold)[0].astype(np.int64, copy=False)
-        else:
-            selected = np.asarray([], dtype=np.int64)
-
-        return KnockoffResult(
-            knockoff_type="model_x",
-            selected_features=selected,
-            W=W_np,
-            threshold=float(threshold),
-            q=float(q_f),
-            estimated_fdr=float(fdr_hat),
-            q_trajectory=trajectory,
-            method=method_n,
-            fdr_control="knockoff_plus" if offset == 1 else "knockoff",
-            random_state=random_state,
-            backend="numpy",
-            metadata={
-                "n_samples": int(X_np.shape[0]),
-                "n_features": int(X_np.shape[1]),
-                "offset": int(offset),
-                "n_modelx_draws": int(n_modelx_draws),
-                "compat_mode": compat,
-                "lasso_cv_impl": lasso_impl,
-                "lasso_fast_profile": lasso_profile,
-                "modelx_shrinkage": str(modelx_shrinkage),
-                "modelx_smatrix_method": str(modelx_smatrix_method),
-                "knockpy_sampler": knockpy_sampler,
-                "knockpy_sampler_method": knockpy_sampler_method,
-                **model_meta,
-            },
-        )
-
-    # statgpu default path
-    if Xk is not None:
-        X_work = X_arr
-        X_knock = xp.asarray(Xk, dtype=xp.float64)
-        if X_knock.shape != X_work.shape:
-            raise ValueError("Xk must have the same shape as X")
-
-        W_xp, method_n = _compute_w_statistics(
-            X_work,
-            X_knock,
-            y_arr,
-            method=method,
-            xp=xp,
-            random_state=random_state,
-            backend_name=backend_name,
-            lasso_cv_impl=lasso_impl,
-            lasso_fast_profile=lasso_profile,
-            lasso_knockpy_style=False,
-        )
-        n_modelx_draws = 1
-        model_meta = {
-            "xk_source": "provided",
-            "covariance_shrinkage": None,
-            "s_scale": None,
-            "modelx_shrinkage": None,
-            "modelx_smatrix_method": None,
-        }
-    else:
-        X_std = _standardize_features_unit_variance(X_arr, xp)
-        n_modelx_draws = default_draws if validated_draws is None else validated_draws
-
-        W_acc = None
-        method_n = "corr_diff"
-        model_meta: Dict[str, Any] = {"xk_source": "generated_model_x"}
-        for draw_idx in range(n_modelx_draws):
-            draw_seed = _model_x_draw_seed(random_state, draw_idx)
-            X_knock, _draw_meta = _build_model_x_knockoffs(
-                X_std,
-                random_state=draw_seed,
-                xp=xp,
-                covariance_shrinkage=float(modelx_covariance_shrinkage),
-                s_scale=float(modelx_s_scale),
-            )
-            model_meta.update(_draw_meta)
-            W_draw, method_n = _compute_w_statistics(
-                X_std,
+            W_xp, method_n = _compute_w_statistics(
+                X_work,
                 X_knock,
                 y_arr,
                 method=method,
                 xp=xp,
-                random_state=draw_seed,
+                random_state=random_state,
                 backend_name=backend_name,
                 lasso_cv_impl=lasso_impl,
                 lasso_fast_profile=lasso_profile,
                 lasso_knockpy_style=False,
             )
-            W_acc = W_draw if W_acc is None else (W_acc + W_draw)
+            n_modelx_draws = 1
+            model_meta = {
+                "xk_source": "provided",
+                "covariance_shrinkage": None,
+                "s_scale": None,
+                "modelx_shrinkage": None,
+                "modelx_smatrix_method": None,
+            }
+        else:
+            X_std = _standardize_features_unit_variance(X_arr, xp)
+            n_modelx_draws = default_draws if validated_draws is None else validated_draws
 
-        W_xp = W_acc / float(n_modelx_draws)
+            W_acc = None
+            method_n = "corr_diff"
+            model_meta: Dict[str, Any] = {"xk_source": "generated_model_x"}
+            for draw_idx in range(n_modelx_draws):
+                draw_seed = _model_x_draw_seed(random_state, draw_idx)
+                X_knock, _draw_meta = _build_model_x_knockoffs(
+                    X_std,
+                    random_state=draw_seed,
+                    xp=xp,
+                    covariance_shrinkage=float(modelx_covariance_shrinkage),
+                    s_scale=float(modelx_s_scale),
+                )
+                model_meta.update(_draw_meta)
+                W_draw, method_n = _compute_w_statistics(
+                    X_std,
+                    X_knock,
+                    y_arr,
+                    method=method,
+                    xp=xp,
+                    random_state=draw_seed,
+                    backend_name=backend_name,
+                    lasso_cv_impl=lasso_impl,
+                    lasso_fast_profile=lasso_profile,
+                    lasso_knockpy_style=False,
+                )
+                W_acc = W_draw if W_acc is None else (W_acc + W_draw)
 
-    threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_xp, q=q_f, offset=offset)
+            W_xp = W_acc / float(n_modelx_draws)
 
-    if np.isfinite(threshold):
-        selected_xp = xp.where(W_xp >= threshold)[0]
-    else:
-        selected_xp = xp.asarray([], dtype=xp.int64)
+        threshold, fdr_hat, trajectory = _knockoff_threshold_and_path(W_xp, q=q_f, offset=offset)
 
-    W = _to_numpy(W_xp).astype(np.float64, copy=False)
-    selected = _to_numpy(selected_xp).astype(np.int64, copy=False)
+        if np.isfinite(threshold):
+            selected_xp = xp.where(W_xp >= threshold)[0]
+        else:
+            selected_xp = xp.asarray([], dtype=xp.int64)
+
+        W = _to_numpy(W_xp).astype(np.float64, copy=False)
+        selected = _to_numpy(selected_xp).astype(np.int64, copy=False)
 
     return KnockoffResult(
         knockoff_type="model_x",
@@ -1010,6 +1029,7 @@ class KnockoffSelector(_KnockoffSelectorContract):
         if self.selected_features_ is None:
             raise RuntimeError("Selector has not been fitted yet")
         module = type(X).__module__
+        cupy_dev = _cupy_dev(X)
         if module.startswith("torch"):
             import torch
 
@@ -1017,11 +1037,13 @@ class KnockoffSelector(_KnockoffSelectorContract):
             indices = torch.as_tensor(
                 self.selected_features_, dtype=torch.long, device=X.device
             )
-        elif module.startswith("cupy"):
+        elif module.startswith("cupy") or cupy_dev is not None:
             import cupy as cp
 
             X_arr = X
-            indices = cp.asarray(self.selected_features_, dtype=cp.int64)
+            dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
+            with dev_ctx:
+                indices = cp.asarray(self.selected_features_, dtype=cp.int64)
         else:
             X_arr = np.asarray(X)
             indices = self.selected_features_
@@ -1032,6 +1054,9 @@ class KnockoffSelector(_KnockoffSelectorContract):
             raise ValueError(
                 f"X has {X_arr.shape[1]} features, but selector was fitted with {expected}"
             )
+        if cupy_dev is not None:
+            with cupy_dev:
+                return X_arr[:, indices]
         return X_arr[:, indices]
 
     def fit_transform(self, X, y, Xk=None):

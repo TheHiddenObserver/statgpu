@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import math
 from typing import Any
 
 import numpy as np
+
+from statgpu.backends._utils import _cupy_dev
 
 
 def _tag_finite_backend(
@@ -112,12 +115,15 @@ def check_finite(value: Any, *, name: str = "array") -> Any:
             _raise_nonfinite(name, backend=backend, device=device)
         return value
 
-    if module.startswith("cupy"):
+    cupy_dev = _cupy_dev(value)
+    if module.startswith("cupy") or cupy_dev is not None:
         import cupy as cp
 
         device = _cupy_cuda_device_label(value)
+        dev_ctx = cupy_dev if cupy_dev is not None else nullcontext()
         try:
-            finite = bool(cp.isfinite(value).all().item())
+            with dev_ctx:
+                finite = bool(cp.isfinite(value).all().item())
         except Exception as exc:
             _tag_finite_backend(exc, "cupy", device=device)
             raise

@@ -377,9 +377,8 @@ def test_documented_supplied_pairs_have_valid_projected_geometry(language, marke
     from statgpu.feature_selection import _knockoff_utils as utilities
     from statgpu.linear_model.wrappers import _lasso
 
-    # Each independently executed example starts with the documented fresh-process
-    # precondition. Throwaway EN/CN namespaces must not reuse another example's
-    # pointer-keyed cache after its input references have been released (#211).
+    # Isolate process-global caches so EN/CN documentation examples execute
+    # independently without relying on cross-example cache state.
     monkeypatch.setattr(utilities, '_LASSO_DIFF_CACHE', OrderedDict())
     monkeypatch.setattr(_lasso, '_LASSO_CV_ALPHA_CACHE', OrderedDict())
     ns = _marked(_page(language, 'reference', 'feature-selection-api'), marker)
