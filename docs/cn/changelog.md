@@ -1,9 +1,18 @@
 # Changelog
 
 > 语言：中文<br>
-> 最后更新：2026-12-31<br>
+> 最后更新：2027-01-02<br>
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
+
+## 未发布 — Knockoff 阈值、缓存、中心化与种子正确性修复
+
+### 修复
+
+- **完整并列组 Knockoff 阈值评估（#185）**：`_knockoff_threshold_and_path` 现针对 `fdr_control="knockoff_plus"`（偏移 1）与 `"knockoff"`（偏移 0）仅在严格正的不同 `|W|` 完整并列组边界处计算计数比，将 `W == 0` 排除在候选阈值与负计数之外，拒绝非有限 `W`，并在 `q_trajectory["n_selected"]` 中报告真实的 `count(W >= t)`，确保所有公开入口的筛选结果与 `estimated_fdr` 对特征置换严格不变。
+- **按内容键值的 Knockoff 与 LassoCV 缓存（#211）**：以共享的完整内容分块 BLAKE2b 跨设备令牌（`_array_content_token`）替换 Knockoff 地址键与 LassoCV 100 行抽样键，为 `_LASSO_DIFF_CACHE` 增加线程锁、在查缓存前解析实际生效的 `cv_impl`，并在返回的 `W` 上保留 `X_std.device`，彻底消除原地修改、未抽样行修改、非连续视图与内存复用导致的过期缓存命中。
+- **截距正交的自动 Fixed-X Knockoff 构造（#232）**：`_build_fixed_x_knockoffs` 现对 `[ones_col, X_std, A]` 做约简 QR 分解（要求 `n_samples >= 2 * n_features + 1` 且 `n_features >= 1`）并保留 CuPy 设备上下文，使生成的 `Xk` 具有零列均值并在响应中心化投影 `P = I - 1 1^T / n` 下在 NumPy、CuPy 与 Torch 上严格保持原始与投影 Gram 等式。
+- **原生 Torch Model-X `random_state` 回归闭环（#242）**：补充 `model_x_knockoff_filter`、`knockoff_filter` 与 `KnockoffSelector` 在 Torch CPU 与物理 CUDA 下的端到端回归测试覆盖，确保局部 `torch.Generator(device=X_std.device)` 种子隔离且不推进全局 Torch RNG，并在 `_build_model_x_knockoffs` 中补充 CuPy 设备上下文保护。
 
 ## 未发布 — 静默忽略参数修复与 NaN/定义域校验加固
 

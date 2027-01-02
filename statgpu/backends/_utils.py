@@ -9,6 +9,8 @@ from __future__ import annotations
 __all__ = ["xp_zeros", "xp_eye", "xp_full", "xp_astype", "xp_asarray", "xp_empty", "torch_compile_supported"]
 
 from collections.abc import Mapping
+from contextlib import nullcontext
+import hashlib
 from typing import Any, Optional
 
 import numpy as np
@@ -557,13 +559,169 @@ def _torch_dev(arr):
 
 def _cupy_dev(arr):
     """Extract a CuPy device by duck type without importing CuPy eagerly."""
-    if (
-        arr is not None
-        and type(arr).__module__.startswith("cupy")
-        and hasattr(arr, "device")
-    ):
-        return arr.device
+    if arr is None or not hasattr(arr, "device"):
+        return None
+    for cls in type(arr).__mro__:
+        mod = getattr(cls, "__module__", None)
+        if isinstance(mod, str) and (mod == "cupy" or mod.startswith("cupy.")):
+            return arr.device
     return None
+
+
+def _cupy_dev_ctx(cupy_dev):
+    """Return a context manager for *cupy_dev*, falling back to ``nullcontext()``."""
+    if cupy_dev is not None:
+        cls = type(cupy_dev)
+        if (
+            getattr(cls, "__enter__", None) is not None
+            and getattr(cls, "__exit__", None) is not None
+            and callable(getattr(cupy_dev, "__enter__", None))
+            and callable(getattr(cupy_dev, "__exit__", None))
+        ):
+            return cupy_dev
+    return nullcontext()
+
+
+def _array_content_token(
+    x: Any,
+    *,
+    max_elements: int = 10_000_000,
+    chunk_elements: int = 262_144,
+) -> Optional[tuple[Any, ...]]:
+    """Build a full-content, device-aware cache token for an array-like input.
+
+    Returns ``("none",)`` for ``None``, a canonical tuple containing backend,
+    device (when applicable), shape, dtype, and a 32-byte BLAKE2b digest for
+    supported arrays within *max_elements*, or ``None`` to bypass caching for
+    masked, object-dtype, non-strided, oversized, or non-byte-hashable inputs.
+    """
+    if x is None:
+        return ("none",)
+
+    if isinstance(x, np.ma.MaskedArray):
+        return None
+
+    max_elems = int(max_elements)
+    chunk_elems = max(1, int(chunk_elements))
+
+    # CuPy arrays: detect without importing CuPy eagerly.
+    cupy_dev = _cupy_dev(x)
+    if cupy_dev is not None:
+        import cupy as cp
+
+        if isinstance(x, cp.ndarray):
+            if x.dtype.fields is not None or x.dtype.kind not in "biufcmMSU":
+                return None
+            size = int(x.size)
+            if size > max_elems:
+                return None
+            shape = tuple(int(v) for v in x.shape)
+            dtype_str = x.dtype.str
+            dev_id = f"cuda:{int(cupy_dev.id)}"
+            hasher = hashlib.blake2b(digest_size=32)
+            with _cupy_dev_ctx(cupy_dev):
+                if size == 0:
+                    pass
+                elif x.ndim == 0:
+                    hasher.update(np.ascontiguousarray(cp.asnumpy(x)).tobytes())
+                else:
+                    n_rows = int(x.shape[0])
+                    row_elems = max(1, size // max(1, n_rows))
+                    rows_per_chunk = max(1, chunk_elems // row_elems)
+                    for start in range(0, n_rows, rows_per_chunk):
+                        chunk_np = np.ascontiguousarray(
+                            cp.asnumpy(x[start : start + rows_per_chunk])
+                        )
+                        hasher.update(chunk_np.tobytes())
+            return ("cupy", dev_id, shape, dtype_str, hasher.hexdigest())
+
+    # PyTorch tensors: detect via MRO without importing Torch eagerly.
+    if any(
+        isinstance(getattr(cls, "__module__", None), str)
+        and (cls.__module__ == "torch" or cls.__module__.startswith("torch."))
+        for cls in type(x).__mro__
+    ):
+        torch = _ensure_torch()
+        if torch is not None and isinstance(x, torch.Tensor):
+            if (
+                getattr(x, "layout", torch.strided) != torch.strided
+                or getattr(x, "is_nested", False)
+                or getattr(getattr(x, "device", None), "type", "") == "meta"
+            ):
+                return None
+            try:
+                size = int(x.numel())
+                shape = tuple(int(v) for v in x.shape)
+            except (TypeError, RuntimeError, NotImplementedError):
+                return None
+            if size > max_elems:
+                return None
+            dtype_str = str(x.dtype)
+            dev_str = str(x.device)
+            hasher = hashlib.blake2b(digest_size=32)
+
+            def _update_torch_chunk(chunk) -> bool:
+                try:
+                    part = chunk.detach()
+                    if hasattr(part, "resolve_neg"):
+                        part = part.resolve_neg()
+                    if hasattr(part, "resolve_conj"):
+                        part = part.resolve_conj()
+                    cpu_part = part.contiguous().cpu()
+                except (TypeError, RuntimeError, NotImplementedError):
+                    return False
+                try:
+                    raw = cpu_part.numpy().tobytes()
+                except (TypeError, RuntimeError):
+                    try:
+                        raw = cpu_part.reshape(-1).view(torch.uint8).numpy().tobytes()
+                    except (TypeError, RuntimeError):
+                        return False
+                hasher.update(raw)
+                return True
+
+            if size == 0:
+                pass
+            elif x.ndim == 0:
+                if not _update_torch_chunk(x):
+                    return None
+            else:
+                n_rows = int(x.shape[0])
+                row_elems = max(1, size // max(1, n_rows))
+                rows_per_chunk = max(1, chunk_elems // row_elems)
+                for start in range(0, n_rows, rows_per_chunk):
+                    if not _update_torch_chunk(x[start : start + rows_per_chunk]):
+                        return None
+            return ("torch", dev_str, shape, dtype_str, hasher.hexdigest())
+
+    # NumPy / array-like fallback (preserves original dtype without casting).
+    try:
+        arr = np.asarray(x)
+    except Exception:
+        return None
+    if isinstance(arr, np.ma.MaskedArray):
+        return None
+    if arr.dtype.hasobject or arr.dtype.fields is not None or arr.dtype.kind not in "biufcmMSU":
+        return None
+    size = int(arr.size)
+    if size > max_elems:
+        return None
+
+    shape = tuple(int(v) for v in arr.shape)
+    dtype_str = arr.dtype.str
+    hasher = hashlib.blake2b(digest_size=32)
+    if size == 0:
+        pass
+    elif arr.ndim == 0:
+        hasher.update(np.ascontiguousarray(arr).tobytes())
+    else:
+        n_rows = int(arr.shape[0])
+        row_elems = max(1, size // max(1, n_rows))
+        rows_per_chunk = max(1, chunk_elems // row_elems)
+        for start in range(0, n_rows, rows_per_chunk):
+            chunk_np = np.ascontiguousarray(arr[start : start + rows_per_chunk])
+            hasher.update(chunk_np.tobytes())
+    return ("numpy", shape, dtype_str, hasher.hexdigest())
 
 
 def xp_zeros(shape, dtype, xp, ref_arr=None):
@@ -573,7 +731,7 @@ def xp_zeros(shape, dtype, xp, ref_arr=None):
         return xp.zeros(shape, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.zeros(shape, dtype=dtype)
     return xp.zeros(shape, dtype=dtype)
 
@@ -585,7 +743,7 @@ def xp_eye(n, dtype, xp, ref_arr=None):
         return xp.eye(n, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.eye(n, dtype=dtype)
     return xp.eye(n, dtype=dtype)
 
@@ -599,7 +757,7 @@ def xp_full(shape, fill_value, dtype, xp, ref_arr=None):
         return xp.full(shape, fill_value, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.full(shape, fill_value, dtype=dtype)
     return xp.full(shape, fill_value, dtype=dtype)
 
@@ -673,7 +831,7 @@ def xp_asarray(data, dtype=None, xp=None, ref_arr=None):
         return xp.asarray(data, **kwargs)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return (
                 xp.asarray(data, dtype=dtype)
                 if dtype is not None
@@ -691,7 +849,7 @@ def xp_empty(shape, dtype, xp, ref_arr=None):
         return xp.empty(shape, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.empty(shape, dtype=dtype)
     return xp.empty(shape, dtype=dtype)
 
@@ -712,7 +870,7 @@ def xp_arange(start, stop=None, dtype=None, xp=None, ref_arr=None):
         return xp.arange(*args, **kwargs)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             if dtype is not None:
                 return xp.arange(*args, dtype=dtype)
             return xp.arange(*args)
@@ -728,7 +886,7 @@ def xp_ones(shape, dtype, xp, ref_arr=None):
         return xp.ones(shape, dtype=dtype, device=dev)
     cupy_dev = _cupy_dev(ref_arr)
     if cupy_dev is not None:
-        with cupy_dev:
+        with _cupy_dev_ctx(cupy_dev):
             return xp.ones(shape, dtype=dtype)
     return xp.ones(shape, dtype=dtype)
 

@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections import OrderedDict
 from contextlib import contextmanager
 import hashlib
+import math
 import os
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 import warnings
 
@@ -19,6 +21,13 @@ from statgpu.backends import (
     _to_float_scalar,
     _to_numpy,
 )
+from statgpu.backends._utils import (
+    _array_content_token,
+    _cupy_dev,
+    _cupy_dev_ctx,
+    xp_asarray,
+    xp_full,
+)
 
 # Re-export for backward compatibility with modules that import from here
 __all__ = [
@@ -31,37 +40,11 @@ __all__ = [
 
 _LASSO_DIFF_CACHE_MAXSIZE = int(os.getenv("STATGPU_KNOCKOFF_LASSO_CACHE_SIZE", "32"))
 _LASSO_DIFF_CACHE: "OrderedDict[Tuple[Any, ...], np.ndarray]" = OrderedDict()
+_LASSO_DIFF_CACHE_LOCK = threading.Lock()
 
 
-def _array_identity_token(x: Any) -> Tuple[Any, ...]:
-    if x is None:
-        return ("none",)
-
-    # Try CuPy array
-    try:
-        import cupy as cp
-
-        if isinstance(x, cp.ndarray):
-            return ("cupy", int(x.data.ptr), tuple(int(v) for v in x.shape), str(x.dtype))
-    except Exception:
-        pass
-
-    # Try Torch tensor
-    try:
-        import torch
-
-        if isinstance(x, torch.Tensor):
-            if x.is_cuda:
-                return ("torch_cuda", int(x.data_ptr()), tuple(int(v) for v in x.shape), str(x.dtype))
-            else:
-                return ("torch_cpu", int(x.data_ptr()), tuple(int(v) for v in x.shape), str(x.dtype))
-    except Exception:
-        pass
-
-    # Default to NumPy
-    arr = np.asarray(x)
-    ptr = int(arr.__array_interface__["data"][0]) if int(arr.size) > 0 else 0
-    return ("numpy", ptr, tuple(int(v) for v in arr.shape), str(arr.dtype))
+def _array_identity_token(x: Any) -> Optional[Tuple[Any, ...]]:
+    return _array_content_token(x)
 
 
 def _int_array_signature(x: Any) -> str:
@@ -73,23 +56,25 @@ def _lasso_diff_cache_get(cache_key: Optional[Tuple[Any, ...]]) -> Optional[np.n
     if cache_key is None or _LASSO_DIFF_CACHE_MAXSIZE <= 0:
         return None
 
-    cached = _LASSO_DIFF_CACHE.get(cache_key)
-    if cached is None:
-        return None
+    with _LASSO_DIFF_CACHE_LOCK:
+        cached = _LASSO_DIFF_CACHE.get(cache_key)
+        if cached is None:
+            return None
 
-    _LASSO_DIFF_CACHE.move_to_end(cache_key)
-    return np.asarray(cached, dtype=np.float64).copy()
+        _LASSO_DIFF_CACHE.move_to_end(cache_key)
+        return np.asarray(cached, dtype=np.float64).copy()
 
 
 def _lasso_diff_cache_put(cache_key: Optional[Tuple[Any, ...]], value: np.ndarray) -> None:
     if cache_key is None or _LASSO_DIFF_CACHE_MAXSIZE <= 0:
         return
 
-    _LASSO_DIFF_CACHE[cache_key] = np.asarray(value, dtype=np.float64).copy()
-    _LASSO_DIFF_CACHE.move_to_end(cache_key)
+    with _LASSO_DIFF_CACHE_LOCK:
+        _LASSO_DIFF_CACHE[cache_key] = np.asarray(value, dtype=np.float64).copy()
+        _LASSO_DIFF_CACHE.move_to_end(cache_key)
 
-    while len(_LASSO_DIFF_CACHE) > int(_LASSO_DIFF_CACHE_MAXSIZE):
-        _LASSO_DIFF_CACHE.popitem(last=False)
+        while len(_LASSO_DIFF_CACHE) > int(_LASSO_DIFF_CACHE_MAXSIZE):
+            _LASSO_DIFF_CACHE.popitem(last=False)
 
 
 def _make_lasso_coef_diff_cache_key(
@@ -106,16 +91,27 @@ def _make_lasso_coef_diff_cache_key(
     lasso_cv_impl: str,
     fast_profile_eff: str,
     knockpy_style: bool,
+    _tokens: Optional[Tuple[Optional[Tuple[Any, ...]], Optional[Tuple[Any, ...]], Optional[Tuple[Any, ...]]]] = None,
 ) -> Optional[Tuple[Any, ...]]:
     # random_state=None implies a fresh random permutation every call; disable reuse.
     if random_state is None:
         return None
 
+    if _tokens is None:
+        tok_x = _array_identity_token(X_std)
+        tok_xk = _array_identity_token(X_knock)
+        tok_y = _array_identity_token(y)
+    else:
+        tok_x, tok_xk, tok_y = _tokens
+
+    if tok_x is None or tok_xk is None or tok_y is None:
+        return None
+
     return (
-        "knockoff_lasso_diff_v1",
-        _array_identity_token(X_std),
-        _array_identity_token(X_knock),
-        _array_identity_token(y),
+        "knockoff_lasso_diff_v2",
+        tok_x,
+        tok_xk,
+        tok_y,
         int(random_state),
         str(backend_name).lower(),
         int(max_iter_eff),
@@ -351,6 +347,17 @@ def _normalize_knockoff_type(knockoff_type: str) -> str:
     raise ValueError("knockoff_type must be one of: 'fixed_x', 'model_x'")
 
 
+def _asarray_on_target(value, xp, cupy_dev, dtype=None):
+    """Convert *value* with *xp*, copying cross-device CuPy arrays onto *cupy_dev*."""
+    with _cupy_dev_ctx(cupy_dev):
+        if cupy_dev is not None:
+            val_dev = _cupy_dev(value)
+            if val_dev is not None and getattr(val_dev, "id", None) != getattr(cupy_dev, "id", None):
+                if hasattr(xp, "copy"):
+                    value = xp.copy(value)
+        return xp.asarray(value, dtype=dtype) if dtype is not None else xp.asarray(value)
+
+
 def _standardize_design(X, xp):
     """Standardize design matrix to unit norm (L2 norm = 1 per column).
 
@@ -361,142 +368,153 @@ def _standardize_design(X, xp):
     but is the conventional scaling for knockoff methods as it ensures the
     knockoff construction is invariant to feature scaling.
     """
-    X = xp.asarray(X, dtype=xp.float64)
-    if X.ndim != 2:
-        raise ValueError("X must be a 2D array")
+    with _cupy_dev_ctx(_cupy_dev(X)):
+        X = xp.asarray(X, dtype=xp.float64)
+        if X.ndim != 2:
+            raise ValueError("X must be a 2D array")
 
-    X_centered = X - xp.mean(X, axis=0, keepdims=True)
-    scale = xp.sqrt(xp.sum(X_centered * X_centered, axis=0))
-    if bool(xp.any(scale <= 1e-12)):
-        raise ValueError("X contains near-constant columns; knockoff construction is unstable")
+        X_centered = X - xp.mean(X, axis=0, keepdims=True)
+        scale = xp.sqrt(xp.sum(X_centered * X_centered, axis=0))
+        if bool(xp.any(scale <= 1e-12)):
+            raise ValueError("X contains near-constant columns; knockoff construction is unstable")
 
-    return X_centered / scale
+        return X_centered / scale
 
 
 def _standardize_features_unit_variance(X, xp):
-    X_arr = xp.asarray(X, dtype=xp.float64)
-    if X_arr.ndim != 2:
-        raise ValueError("X must be a 2D array")
+    with _cupy_dev_ctx(_cupy_dev(X)):
+        X_arr = xp.asarray(X, dtype=xp.float64)
+        if X_arr.ndim != 2:
+            raise ValueError("X must be a 2D array")
 
-    n = int(X_arr.shape[0])
-    if n < 2:
-        raise ValueError("model-X knockoff requires at least 2 samples")
+        n = int(X_arr.shape[0])
+        if n < 2:
+            raise ValueError("model-X knockoff requires at least 2 samples")
 
-    X_centered = X_arr - xp.mean(X_arr, axis=0, keepdims=True)
-    if _torch_dev(X_centered) is not None:
-        scale = xp.std(X_centered, axis=0, correction=1)
-    else:
-        scale = xp.std(X_centered, axis=0, ddof=1)
-    if bool(xp.any(scale <= 1e-12)):
-        raise ValueError("X contains near-constant columns; model-X knockoff is unstable")
+        X_centered = X_arr - xp.mean(X_arr, axis=0, keepdims=True)
+        if _torch_dev(X_centered) is not None:
+            scale = xp.std(X_centered, axis=0, correction=1)
+        else:
+            scale = xp.std(X_centered, axis=0, ddof=1)
+        if bool(xp.any(scale <= 1e-12)):
+            raise ValueError("X contains near-constant columns; model-X knockoff is unstable")
 
-    return X_centered / scale
+        return X_centered / scale
 
 
 def _build_fixed_x_knockoffs(X_std, random_state: Optional[int], xp):
     n, p = int(X_std.shape[0]), int(X_std.shape[1])
-    if n < 2 * p:
-        raise ValueError("fixed-X knockoff requires n_samples >= 2 * n_features")
+    if p < 1:
+        raise ValueError("fixed-X knockoff requires at least 1 feature")
+    if n < 2 * p + 1:
+        raise ValueError(
+            "fixed-X knockoff with intercept centering requires n_samples >= 2 * n_features + 1"
+        )
 
-    Sigma = X_std.T @ X_std
-    Sigma = 0.5 * (Sigma + Sigma.T)
+    with _cupy_dev_ctx(_cupy_dev(X_std)):
+        Sigma = X_std.T @ X_std
+        Sigma = 0.5 * (Sigma + Sigma.T)
 
-    eigvals = xp.linalg.eigvalsh(Sigma)
-    min_eig = _to_float_scalar(xp.min(eigvals))
-    if min_eig <= 1e-10:
-        raise ValueError("X'X is near-singular; fixed-X knockoff requires full-rank design")
+        eigvals = xp.linalg.eigvalsh(Sigma)
+        min_eig = _to_float_scalar(xp.min(eigvals))
+        if min_eig <= 1e-10:
+            raise ValueError("X'X is near-singular; fixed-X knockoff requires full-rank design")
 
-    s_val = min(2.0 * min_eig, 1.0)
-    if s_val <= 1e-12:
-        raise ValueError("Failed to construct a valid knockoff S-matrix")
+        s_val = min(2.0 * min_eig, 1.0)
+        if s_val <= 1e-12:
+            raise ValueError("Failed to construct a valid knockoff S-matrix")
 
-    # Create identity matrix on the same device as X_std (important for torch)
-    # Handle numpy (no device), cupy (device attribute but different API), and torch
-    if xp is np:
-        S = s_val * xp.eye(p, dtype=xp.float64)
-    elif getattr(xp, '__name__', '') == 'cupy':
-        # CuPy: create eye on current device context (same as X_std)
-        S = s_val * xp.eye(p, dtype=xp.float64)
-    else:
-        # Torch: use device keyword
-        device = getattr(X_std, 'device', None)
-        S = s_val * xp.eye(p, dtype=xp.float64, device=device)
+        # Create identity matrix on the same device as X_std (important for torch)
+        # Handle numpy (no device), cupy (device attribute), and torch
+        if xp is np:
+            S = s_val * xp.eye(p, dtype=xp.float64)
+        elif getattr(xp, '__name__', '') == 'cupy':
+            S = s_val * xp.eye(p, dtype=xp.float64)
+        else:
+            device = getattr(X_std, 'device', None)
+            S = s_val * xp.eye(p, dtype=xp.float64, device=device)
 
-    # For torch, use torch.linalg.solve which preserves device better
-    if xp is np:
-        Sigma_inv_S = xp.linalg.solve(Sigma, S)
-    elif getattr(xp, '__name__', '') == 'cupy':
-        # CuPy
-        Sigma_inv_S = xp.linalg.solve(Sigma, S)
-    else:
-        # Torch: use explicit torch.linalg.solve to ensure device consistency
-        import torch
-        # Ensure both inputs are on the same device
-        torch_device = getattr(X_std, 'device', None)
-        Sigma_on_device = Sigma.to(torch_device) if hasattr(Sigma, 'to') else Sigma
-        S_on_device = S.to(torch_device) if hasattr(S, 'to') else S
-        Sigma_inv_S = torch.linalg.solve(Sigma_on_device, S_on_device)
-        # Ensure result is on the correct device
-        if torch_device is not None and hasattr(Sigma_inv_S, 'to'):
-            Sigma_inv_S = Sigma_inv_S.to(torch_device)
-
-    c_arg = 2.0 * S - S @ Sigma_inv_S
-    c_arg = 0.5 * (c_arg + c_arg.T)
-
-    c_eigvals, c_eigvecs = xp.linalg.eigh(c_arg)
-    c_eigvals = xp.clip(c_eigvals, 0.0, None)
-    C = c_eigvecs @ xp.diag(xp.sqrt(c_eigvals)) @ c_eigvecs.T
-
-    # Generate random matrix A with appropriate backend
-    if xp is np:
-        rng = np.random.default_rng(random_state)
-        A = rng.standard_normal(size=(n, p))
-    else:
-        # CuPy or Torch
-        seed = 0 if random_state is None else int(random_state)
-        try:
-            # Try CuPy API
-            rng = xp.random.RandomState(seed)
-            A = rng.standard_normal(size=(n, p), dtype=xp.float64)
-        except (AttributeError, TypeError):
-            # Torch API: use manual_seed and randn
+        # For torch, use torch.linalg.solve which preserves device better
+        if xp is np:
+            Sigma_inv_S = xp.linalg.solve(Sigma, S)
+        elif getattr(xp, '__name__', '') == 'cupy':
+            Sigma_inv_S = xp.linalg.solve(Sigma, S)
+        else:
             import torch
-            if xp is torch:
-                if hasattr(X_std, "device"):
-                    torch_device = X_std.device
-                else:
-                    torch_device = torch.device(_get_torch_device_str())
-                gen = torch.Generator(device=torch_device)
-                gen.manual_seed(seed)
-                A = torch.randn(
-                    n,
-                    p,
-                    dtype=torch.float64,
-                    device=torch_device,
-                    generator=gen,
-                )
-            else:
-                # Fallback
-                rng = xp.random.Generator(xp.random.PCG64(seed))
+            torch_device = getattr(X_std, 'device', None)
+            Sigma_on_device = Sigma.to(torch_device) if hasattr(Sigma, 'to') else Sigma
+            S_on_device = S.to(torch_device) if hasattr(S, 'to') else S
+            Sigma_inv_S = torch.linalg.solve(Sigma_on_device, S_on_device)
+            if torch_device is not None and hasattr(Sigma_inv_S, 'to'):
+                Sigma_inv_S = Sigma_inv_S.to(torch_device)
+
+        c_arg = 2.0 * S - S @ Sigma_inv_S
+        c_arg = 0.5 * (c_arg + c_arg.T)
+
+        c_eigvals, c_eigvecs = xp.linalg.eigh(c_arg)
+        c_eigvals = xp.clip(c_eigvals, 0.0, None)
+        C = c_eigvecs @ xp.diag(xp.sqrt(c_eigvals)) @ c_eigvecs.T
+
+        # Generate random matrix A with appropriate backend
+        if xp is np:
+            rng = np.random.default_rng(random_state)
+            A = rng.standard_normal(size=(n, p))
+        else:
+            # CuPy or Torch
+            seed = 0 if random_state is None else int(random_state)
+            try:
+                # Try CuPy API
+                rng = xp.random.RandomState(seed)
                 A = rng.standard_normal(size=(n, p), dtype=xp.float64)
+            except (AttributeError, TypeError):
+                # Torch API: use manual_seed and randn
+                import torch
+                if xp is torch:
+                    if hasattr(X_std, "device"):
+                        torch_device = X_std.device
+                    else:
+                        torch_device = torch.device(_get_torch_device_str())
+                    gen = torch.Generator(device=torch_device)
+                    gen.manual_seed(seed)
+                    A = torch.randn(
+                        n,
+                        p,
+                        dtype=torch.float64,
+                        device=torch_device,
+                        generator=gen,
+                    )
+                else:
+                    # Fallback
+                    rng = xp.random.Generator(xp.random.PCG64(seed))
+                    A = rng.standard_normal(size=(n, p), dtype=xp.float64)
 
-    # Q[:, :p] spans col(X), Q[:, p:2p] spans an orthonormal complement basis.
-    Q, _ = xp.linalg.qr(xp.concatenate([X_std, A], axis=1), mode="reduced")
-    U = Q[:, p : 2 * p]
+        # Orthogonalize against both the constant intercept direction and X_std
+        # so generated knockoffs have zero column mean and preserve Gram
+        # identities under response centering P = I - 1 1^T / n.
+        ones_col = xp_full(
+            (n, 1),
+            1.0 / math.sqrt(float(n)),
+            xp.float64,
+            xp,
+            ref_arr=X_std,
+        )
+        Q, _ = xp.linalg.qr(
+            xp.concatenate([ones_col, X_std, A], axis=1),
+            mode="reduced",
+        )
+        U = Q[:, p + 1 : 2 * p + 1]
 
-    # Create identity matrix on the same device as X_std (important for torch)
-    if xp is np:
-        eye_matrix = xp.eye(p, dtype=xp.float64)
-    elif getattr(xp, '__name__', '') == 'cupy':
-        # CuPy: create eye on current device context (same as X_std)
-        eye_matrix = xp.eye(p, dtype=xp.float64)
-    else:
-        # Torch: use device keyword
-        device = getattr(X_std, 'device', None)
-        eye_matrix = xp.eye(p, dtype=xp.float64, device=device)
+        # Create identity matrix on the same device as X_std (important for torch)
+        if xp is np:
+            eye_matrix = xp.eye(p, dtype=xp.float64)
+        elif getattr(xp, '__name__', '') == 'cupy':
+            eye_matrix = xp.eye(p, dtype=xp.float64)
+        else:
+            device = getattr(X_std, 'device', None)
+            eye_matrix = xp.eye(p, dtype=xp.float64, device=device)
 
-    X_knock = X_std @ (eye_matrix - Sigma_inv_S) + U @ C
-    return X_knock
+        X_knock = X_std @ (eye_matrix - Sigma_inv_S) + U @ C
+        return X_knock
 
 
 def _build_model_x_knockoffs(
@@ -507,125 +525,115 @@ def _build_model_x_knockoffs(
     s_scale: float = 0.999,
 ):
     n, p = int(X_std.shape[0]), int(X_std.shape[1])
-
-    Sigma = (X_std.T @ X_std) / float(max(1, n - 1))
-    Sigma = 0.5 * (Sigma + Sigma.T)
-
-    shrinkage = float(min(1.0, max(0.0, covariance_shrinkage)))
-    if shrinkage > 0.0:
-        trace_mean = xp.trace(Sigma) / float(max(1, p))
-        # Create identity matrix - numpy/cupy don't need device, torch does
-        if xp is np:
-            eye_matrix = xp.eye(p, dtype=xp.float64)
-        elif getattr(xp, '__name__', '') == 'cupy':
-            # CuPy: create eye on current device context (same as X_std)
-            eye_matrix = xp.eye(p, dtype=xp.float64)
-        else:
-            # Torch: use device keyword
-            device = getattr(X_std, 'device', None)
-            eye_matrix = xp.eye(p, dtype=xp.float64, device=device)
-        Sigma = (1.0 - shrinkage) * Sigma + shrinkage * trace_mean * eye_matrix
+    with _cupy_dev_ctx(_cupy_dev(X_std)):
+        Sigma = (X_std.T @ X_std) / float(max(1, n - 1))
         Sigma = 0.5 * (Sigma + Sigma.T)
 
-    eigvals = xp.linalg.eigvalsh(Sigma)
-    min_eig = _to_float_scalar(xp.min(eigvals))
+        shrinkage = float(min(1.0, max(0.0, covariance_shrinkage)))
+        if shrinkage > 0.0:
+            trace_mean = xp.trace(Sigma) / float(max(1, p))
+            # Create identity matrix - numpy/cupy don't need device, torch does
+            if xp is np:
+                eye_matrix = xp.eye(p, dtype=xp.float64)
+            elif getattr(xp, '__name__', '') == 'cupy':
+                eye_matrix = xp.eye(p, dtype=xp.float64)
+            else:
+                device = getattr(X_std, 'device', None)
+                eye_matrix = xp.eye(p, dtype=xp.float64, device=device)
+            Sigma = (1.0 - shrinkage) * Sigma + shrinkage * trace_mean * eye_matrix
+            Sigma = 0.5 * (Sigma + Sigma.T)
 
-    ridge = 0.0
-    if min_eig < 1e-6:
-        ridge = float((1e-6 - min_eig) + 1e-8)
-        # Create identity matrix - numpy/cupy don't need device, torch does
-        if xp is np:
-            eye_matrix = xp.eye(p, dtype=xp.float64)
-        elif getattr(xp, '__name__', '') == 'cupy':
-            # CuPy: create eye on current device context (same as X_std)
-            eye_matrix = xp.eye(p, dtype=xp.float64)
-        else:
-            # Torch: use device keyword
-            device = getattr(X_std, 'device', None)
-            eye_matrix = xp.eye(p, dtype=xp.float64, device=device)
-        Sigma = Sigma + ridge * eye_matrix
-        Sigma = 0.5 * (Sigma + Sigma.T)
         eigvals = xp.linalg.eigvalsh(Sigma)
         min_eig = _to_float_scalar(xp.min(eigvals))
 
-    if min_eig <= 1e-12:
-        raise ValueError("Estimated covariance is near-singular; model-X knockoff failed")
-
-    s_val = min(2.0 * min_eig * float(s_scale), 1.0)
-    if s_val <= 1e-12:
-        raise ValueError("Failed to construct a valid model-X knockoff S-matrix")
-
-    # Create identity matrix - numpy/cupy don't need device, torch does
-    if xp is np:
-        S = s_val * xp.eye(p, dtype=xp.float64)
-    elif getattr(xp, '__name__', '') == 'cupy':
-        # CuPy: create eye on current device context (same as X_std)
-        S = s_val * xp.eye(p, dtype=xp.float64)
-    else:
-        # Torch: use device keyword
-        device = getattr(X_std, 'device', None)
-        S = s_val * xp.eye(p, dtype=xp.float64, device=device)
-
-    # For torch, use explicit torch.linalg.solve to ensure device consistency
-    if xp is np:
-        Sigma_inv_S = xp.linalg.solve(Sigma, S)
-    elif getattr(xp, '__name__', '') == 'cupy':
-        # CuPy
-        Sigma_inv_S = xp.linalg.solve(Sigma, S)
-    else:
-        # Torch: use explicit torch.linalg.solve to ensure device consistency
-        import torch
-        torch_device = getattr(X_std, 'device', None)
-        Sigma_on_device = Sigma.to(torch_device) if hasattr(Sigma, 'to') else Sigma
-        S_on_device = S.to(torch_device) if hasattr(S, 'to') else S
-        Sigma_inv_S = torch.linalg.solve(Sigma_on_device, S_on_device)
-        if torch_device is not None and hasattr(Sigma_inv_S, 'to'):
-            Sigma_inv_S = Sigma_inv_S.to(torch_device)
-
-    c_arg = 2.0 * S - S @ Sigma_inv_S
-    c_arg = 0.5 * (c_arg + c_arg.T)
-    c_eigvals, c_eigvecs = xp.linalg.eigh(c_arg)
-    c_eigvals = xp.clip(c_eigvals, 0.0, None)
-    C = c_eigvecs @ xp.diag(xp.sqrt(c_eigvals)) @ c_eigvecs.T
-
-    # Generate random matrix Z with appropriate backend
-    if xp is np:
-        rng = np.random.default_rng(random_state)
-        Z = rng.standard_normal(size=(n, p))
-    else:
-        # CuPy or Torch
-        seed = 0 if random_state is None else int(random_state)
-        try:
-            # Try CuPy API
-            rng = xp.random.RandomState(seed)
-            Z = rng.standard_normal(size=(n, p), dtype=xp.float64)
-        except (AttributeError, TypeError):
-            # Torch API: use manual_seed and randn
-            import torch
-            if xp is torch:
-                torch_device = X_std.device
-                gen = torch.Generator(device=torch_device)
-                gen.manual_seed(seed)
-                Z = torch.randn(
-                    n,
-                    p,
-                    dtype=torch.float64,
-                    device=torch_device,
-                    generator=gen,
-                )
+        ridge = 0.0
+        if min_eig < 1e-6:
+            ridge = float((1e-6 - min_eig) + 1e-8)
+            if xp is np:
+                eye_matrix = xp.eye(p, dtype=xp.float64)
+            elif getattr(xp, '__name__', '') == 'cupy':
+                eye_matrix = xp.eye(p, dtype=xp.float64)
             else:
-                # Fallback
-                rng = xp.random.Generator(xp.random.PCG64(seed))
-                Z = rng.standard_normal(size=(n, p), dtype=xp.float64)
+                device = getattr(X_std, 'device', None)
+                eye_matrix = xp.eye(p, dtype=xp.float64, device=device)
+            Sigma = Sigma + ridge * eye_matrix
+            Sigma = 0.5 * (Sigma + Sigma.T)
+            eigvals = xp.linalg.eigvalsh(Sigma)
+            min_eig = _to_float_scalar(xp.min(eigvals))
 
-    X_knock = X_std - X_std @ Sigma_inv_S + Z @ C
-    return X_knock, {
-        "s_value": float(s_val),
-        "ridge": float(ridge),
-        "min_eigenvalue": float(min_eig),
-        "covariance_shrinkage": float(shrinkage),
-        "s_scale": float(s_scale),
-    }
+        if min_eig <= 1e-12:
+            raise ValueError("Estimated covariance is near-singular; model-X knockoff failed")
+
+        s_val = min(2.0 * min_eig * float(s_scale), 1.0)
+        if s_val <= 1e-12:
+            raise ValueError("Failed to construct a valid model-X knockoff S-matrix")
+
+        if xp is np:
+            S = s_val * xp.eye(p, dtype=xp.float64)
+        elif getattr(xp, '__name__', '') == 'cupy':
+            S = s_val * xp.eye(p, dtype=xp.float64)
+        else:
+            device = getattr(X_std, 'device', None)
+            S = s_val * xp.eye(p, dtype=xp.float64, device=device)
+
+        # For torch, use explicit torch.linalg.solve to ensure device consistency
+        if xp is np:
+            Sigma_inv_S = xp.linalg.solve(Sigma, S)
+        elif getattr(xp, '__name__', '') == 'cupy':
+            Sigma_inv_S = xp.linalg.solve(Sigma, S)
+        else:
+            import torch
+            torch_device = getattr(X_std, 'device', None)
+            Sigma_on_device = Sigma.to(torch_device) if hasattr(Sigma, 'to') else Sigma
+            S_on_device = S.to(torch_device) if hasattr(S, 'to') else S
+            Sigma_inv_S = torch.linalg.solve(Sigma_on_device, S_on_device)
+            if torch_device is not None and hasattr(Sigma_inv_S, 'to'):
+                Sigma_inv_S = Sigma_inv_S.to(torch_device)
+
+        c_arg = 2.0 * S - S @ Sigma_inv_S
+        c_arg = 0.5 * (c_arg + c_arg.T)
+        c_eigvals, c_eigvecs = xp.linalg.eigh(c_arg)
+        c_eigvals = xp.clip(c_eigvals, 0.0, None)
+        C = c_eigvecs @ xp.diag(xp.sqrt(c_eigvals)) @ c_eigvecs.T
+
+        # Generate random matrix Z with appropriate backend
+        if xp is np:
+            rng = np.random.default_rng(random_state)
+            Z = rng.standard_normal(size=(n, p))
+        else:
+            # CuPy or Torch
+            seed = 0 if random_state is None else int(random_state)
+            try:
+                # Try CuPy API
+                rng = xp.random.RandomState(seed)
+                Z = rng.standard_normal(size=(n, p), dtype=xp.float64)
+            except (AttributeError, TypeError):
+                # Torch API: use manual_seed and randn
+                import torch
+                if xp is torch:
+                    torch_device = X_std.device
+                    gen = torch.Generator(device=torch_device)
+                    gen.manual_seed(seed)
+                    Z = torch.randn(
+                        n,
+                        p,
+                        dtype=torch.float64,
+                        device=torch_device,
+                        generator=gen,
+                    )
+                else:
+                    # Fallback
+                    rng = xp.random.Generator(xp.random.PCG64(seed))
+                    Z = rng.standard_normal(size=(n, p), dtype=xp.float64)
+
+        X_knock = X_std - X_std @ Sigma_inv_S + Z @ C
+        return X_knock, {
+            "s_value": float(s_val),
+            "ridge": float(ridge),
+            "min_eigenvalue": float(min_eig),
+            "covariance_shrinkage": float(shrinkage),
+            "s_scale": float(s_scale),
+        }
 
 
 def _build_model_x_knockoffs_knockpy_compat(
@@ -686,50 +694,54 @@ def _model_x_draw_seed(random_state: Optional[int], draw_index: int) -> Optional
 
 
 def _corr_diff_statistics(X_std, X_knock, y, xp):
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if y_arr.shape[0] != X_std.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
+    cupy_dev = _cupy_dev(X_std)
+    with _cupy_dev_ctx(cupy_dev):
+        X_knock_dev = _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
+        if y_arr.shape[0] != X_std.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    y_centered = y_arr - xp.mean(y_arr)
-    score_orig = xp.abs(X_std.T @ y_centered)
-    score_knock = xp.abs(X_knock.T @ y_centered)
-    return score_orig - score_knock
+        y_centered = y_arr - xp.mean(y_arr)
+        score_orig = xp.abs(X_std.T @ y_centered)
+        score_knock = xp.abs(X_knock_dev.T @ y_centered)
+        return score_orig - score_knock
 
 
 def _ols_coef_diff_statistics(X_std, X_knock, y, xp, ridge: float = 1e-8):
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if y_arr.shape[0] != X_std.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
+    cupy_dev = _cupy_dev(X_std)
+    with _cupy_dev_ctx(cupy_dev):
+        X_knock_dev = _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
+        if y_arr.shape[0] != X_std.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    y_centered = y_arr - xp.mean(y_arr)
-    p = int(X_std.shape[1])
+        y_centered = y_arr - xp.mean(y_arr)
+        p = int(X_std.shape[1])
 
-    Z = xp.concatenate([X_std, X_knock], axis=1)
-    ridge_f = float(max(0.0, ridge))
+        Z = xp.concatenate([X_std, X_knock_dev], axis=1)
+        ridge_f = float(max(0.0, ridge))
 
-    if ridge_f > 0.0:
-        # Create identity matrix - numpy/cupy don't need device, torch does
-        if xp is np:
-            eye_matrix = xp.eye(2 * p, dtype=xp.float64)
-        elif getattr(xp, '__name__', '') == 'cupy':
-            # CuPy: create eye on current device context (same as Z)
-            eye_matrix = xp.eye(2 * p, dtype=xp.float64)
+        if ridge_f > 0.0:
+            # Create identity matrix - numpy/cupy don't need device, torch does
+            if xp is np:
+                eye_matrix = xp.eye(2 * p, dtype=xp.float64)
+            elif getattr(xp, '__name__', '') == 'cupy':
+                eye_matrix = xp.eye(2 * p, dtype=xp.float64)
+            else:
+                device = getattr(Z, 'device', None)
+                eye_matrix = xp.eye(2 * p, dtype=xp.float64, device=device)
+            gram = Z.T @ Z + ridge_f * eye_matrix
+            rhs = Z.T @ y_centered
+            try:
+                coef = xp.linalg.solve(gram, rhs)
+            except Exception:
+                coef = xp.linalg.lstsq(Z, y_centered, rcond=None)[0]
         else:
-            # Torch: use device keyword
-            device = getattr(Z, 'device', None)
-            eye_matrix = xp.eye(2 * p, dtype=xp.float64, device=device)
-        gram = Z.T @ Z + ridge_f * eye_matrix
-        rhs = Z.T @ y_centered
-        try:
-            coef = xp.linalg.solve(gram, rhs)
-        except Exception:
             coef = xp.linalg.lstsq(Z, y_centered, rcond=None)[0]
-    else:
-        coef = xp.linalg.lstsq(Z, y_centered, rcond=None)[0]
 
-    coef_orig = coef[:p]
-    coef_knock = coef[p:]
-    return xp.abs(coef_orig) - xp.abs(coef_knock)
+        coef_orig = coef[:p]
+        coef_knock = coef[p:]
+        return xp.abs(coef_orig) - xp.abs(coef_knock)
 
 
 def _lasso_coef_diff_statistics(
@@ -747,193 +759,223 @@ def _lasso_coef_diff_statistics(
     lasso_fast_profile: str = "off",
     knockpy_style: bool = False,
 ):
-    y_arr = xp.asarray(y, dtype=xp.float64).reshape(-1)
-    if y_arr.shape[0] != X_std.shape[0]:
-        raise ValueError("y must have the same number of rows as X")
+    cupy_dev = _cupy_dev(X_std)
 
-    if bool(knockpy_style):
-        y_model = y_arr
-    else:
-        y_model = y_arr - xp.mean(y_arr)
-    p = int(X_std.shape[1])
-    problem_size_full = int(X_std.shape[0]) * int(2 * p)
-    fast_profile_eff = _resolve_lasso_fast_profile_for_problem(
-        lasso_fast_profile,
-        problem_size_full,
-    )
+    with _cupy_dev_ctx(cupy_dev):
+        X_knock_dev = (
+            _asarray_on_target(X_knock, xp, cupy_dev, dtype=xp.float64)
+            if cupy_dev is not None
+            else X_knock
+        )
+        y_arr = _asarray_on_target(y, xp, cupy_dev, dtype=xp.float64).reshape(-1)
+        if y_arr.shape[0] != X_std.shape[0]:
+            raise ValueError("y must have the same number of rows as X")
 
-    cv_folds_eff = max(2, int(cv_folds))
-    n_alphas_eff = max(2, int(n_alphas))
-    max_iter_eff = max(500, int(max_iter))
-    tol_base = float(tol)
-
-    if fast_profile_eff == "moderate":
-        if problem_size_full >= 1_000_000:
-            cv_folds_eff = min(cv_folds_eff, 4)
-            n_alphas_eff = min(n_alphas_eff, 14 if bool(knockpy_style) else 12)
-            max_iter_eff = min(max_iter_eff, 2800)
-    elif fast_profile_eff == "aggressive":
-        if problem_size_full >= 2_000_000:
-            cv_folds_eff = min(cv_folds_eff, 2)
-            n_alphas_eff = min(n_alphas_eff, 6 if bool(knockpy_style) else 5)
-            max_iter_eff = min(max_iter_eff, 1600)
+        if bool(knockpy_style):
+            y_model = y_arr
         else:
-            cv_folds_eff = min(cv_folds_eff, 3)
-            n_alphas_eff = min(n_alphas_eff, 8 if bool(knockpy_style) else 7)
-            max_iter_eff = min(max_iter_eff, 2200)
+            y_model = y_arr - xp.mean(y_arr)
+        p = int(X_std.shape[1])
+        problem_size_full = int(X_std.shape[0]) * int(2 * p)
+        fast_profile_eff = _resolve_lasso_fast_profile_for_problem(
+            lasso_fast_profile,
+            problem_size_full,
+        )
 
-    tol_eff = max(1e-3, tol_base) if bool(knockpy_style) else tol_base
-    if fast_profile_eff == "aggressive":
-        tol_eff = max(tol_eff, 4e-3 if problem_size_full >= 2_000_000 else 2e-3)
+        cv_folds_eff = max(2, int(cv_folds))
+        n_alphas_eff = max(2, int(n_alphas))
+        max_iter_eff = max(500, int(max_iter))
+        tol_base = float(tol)
 
-    lasso_diff_cache_key = _make_lasso_coef_diff_cache_key(
-        X_std=X_std,
-        X_knock=X_knock,
-        y=y_arr,
-        random_state=random_state,
-        backend_name=backend_name,
-        max_iter_eff=int(max_iter_eff),
-        tol_eff=float(tol_eff),
-        cv_folds_eff=int(cv_folds_eff),
-        n_alphas_eff=int(n_alphas_eff),
-        lasso_cv_impl=lasso_cv_impl,
-        fast_profile_eff=fast_profile_eff,
-        knockpy_style=bool(knockpy_style),
-    )
-    cached_w = _lasso_diff_cache_get(lasso_diff_cache_key)
-    if cached_w is not None:
-        return xp.asarray(cached_w, dtype=xp.float64)
+        if fast_profile_eff == "moderate":
+            if problem_size_full >= 1_000_000:
+                cv_folds_eff = min(cv_folds_eff, 4)
+                n_alphas_eff = min(n_alphas_eff, 14 if bool(knockpy_style) else 12)
+                max_iter_eff = min(max_iter_eff, 2800)
+        elif fast_profile_eff == "aggressive":
+            if problem_size_full >= 2_000_000:
+                cv_folds_eff = min(cv_folds_eff, 2)
+                n_alphas_eff = min(n_alphas_eff, 6 if bool(knockpy_style) else 5)
+                max_iter_eff = min(max_iter_eff, 1600)
+            else:
+                cv_folds_eff = min(cv_folds_eff, 3)
+                n_alphas_eff = min(n_alphas_eff, 8 if bool(knockpy_style) else 7)
+                max_iter_eff = min(max_iter_eff, 2200)
 
-    Z = xp.concatenate([X_std, X_knock], axis=1)
+        tol_eff = max(1e-3, tol_base) if bool(knockpy_style) else tol_base
+        if fast_profile_eff == "aggressive":
+            tol_eff = max(tol_eff, 4e-3 if problem_size_full >= 2_000_000 else 2e-3)
 
-    # Knockpy-style symmetry preservation: permute [X, Xk] jointly, then undo at the end.
-    inds, rev_inds = _random_permutation_inds(2 * p, random_state=random_state)
-    alphas = np.logspace(-4.0, 4.0, base=10.0, num=int(n_alphas_eff))
+        cv_impl = _normalize_lasso_cv_impl(lasso_cv_impl)
 
-    cv_impl = _normalize_lasso_cv_impl(lasso_cv_impl)
-
-    # Force statgpu for torch backend since sklearn doesn't support torch tensors
-    backend_is_torch = str(backend_name).lower() == "torch"
-    if backend_is_torch and cv_impl == "sklearn":
-        cv_impl = "statgpu"
-
-    if cv_impl == "sklearn":
-        try:
-            from sklearn import linear_model
-        except Exception:
+        # Force statgpu for torch backend since sklearn doesn't support torch tensors
+        backend_is_torch = str(backend_name).lower() == "torch"
+        if backend_is_torch and cv_impl == "sklearn":
             cv_impl = "statgpu"
 
-    if cv_impl == "sklearn":
-        Z_np = _to_numpy(Z).astype(np.float64, copy=False)
-        y_np = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
-        Z_perm = Z_np[:, inds]
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            model = linear_model.LassoCV(
-                alphas=alphas,
-                cv=int(cv_folds_eff),
-                verbose=False,
-                max_iter=int(max_iter_eff),
-                tol=float(tol_eff),
-            ).fit(Z_perm, y_np)
-        coef_perm = np.asarray(model.coef_, dtype=np.float64).reshape(-1)
-    else:
-        from statgpu.linear_model.wrappers._lasso import _fit_lasso_single_alpha_fast, _select_lasso_alpha_cv
+        linear_model = None
+        if cv_impl == "sklearn":
+            try:
+                from sklearn import linear_model as _sk_linear_model
+                linear_model = _sk_linear_model
+            except Exception:
+                cv_impl = "statgpu"
 
-        use_cupy_native = str(backend_name).lower() == "cupy"
-        use_torch_native = str(backend_name).lower() == "torch" and hasattr(Z, 'shape')
-        if use_cupy_native:
-            import cupy as cp
+        effective_cv_impl = "sklearn" if cv_impl == "sklearn" else "statgpu"
 
-            inds_device = cp.asarray(inds, dtype=cp.int64)
-            Z_perm = xp.asarray(Z, dtype=xp.float64)[:, inds_device]
-            y_fit = xp.asarray(y_model, dtype=xp.float64).reshape(-1)
-        elif use_torch_native:
-            import torch
-            inds_tensor = torch.tensor(inds, dtype=torch.int64, device=Z.device)
-            Z_perm = Z[:, inds_tensor]
-            y_fit = y_model.reshape(-1)
-        else:
-            Z_np = _to_numpy(Z).astype(np.float64, copy=False)
-            Z_perm = Z_np[:, inds]
-            y_fit = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
-
-        problem_size = int(Z_perm.shape[0]) * int(Z_perm.shape[1])
-
-        fit_intercept_eff = bool(knockpy_style)
-        if random_state is None:
-            alpha_cache_key = None
-        else:
-            alpha_cache_key = (
-                "knockoff_lasso_cv_v1",
+        input_tokens = None
+        if random_state is not None:
+            input_tokens = (
                 _array_identity_token(X_std),
-                _array_identity_token(X_knock),
+                _array_identity_token(X_knock_dev),
                 _array_identity_token(y_arr),
-                int(random_state),
-                str(backend_name).lower(),
-                bool(knockpy_style),
-                str(fast_profile_eff).lower(),
-                int(cv_folds_eff),
-                int(n_alphas_eff),
-                int(max_iter_eff),
-                float(tol_eff),
-                _int_array_signature(inds),
             )
-        alpha_select_kwargs = {
-            "cv_folds": int(cv_folds_eff),
-            "random_state": random_state,
-            "fit_intercept": fit_intercept_eff,
-            "device": "cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
-            "max_iter": int(max_iter_eff),
-            "tol": tol_eff,
-            "cpu_solver": "coordinate_descent",
-            "cache_key": alpha_cache_key,
-        }
-        if bool(knockpy_style):
-            # Match knockpy-oriented branch settings used by the sklearn path as closely as possible.
-            alpha_select_kwargs["alphas"] = alphas
-            alpha_select_kwargs["method"] = "glmnet"
-            # For large designs, reduce full KKT scan frequency to lower CV overhead.
-            cd_kkt_check_every_eff = 4 if problem_size >= 1_000_000 else 2
-            if fast_profile_eff == "moderate":
-                cd_kkt_check_every_eff = max(cd_kkt_check_every_eff, 6)
-            elif fast_profile_eff == "aggressive":
-                cd_kkt_check_every_eff = max(
-                    cd_kkt_check_every_eff,
-                    12 if problem_size >= 2_000_000 else 8,
-                )
-            alpha_select_kwargs["cd_kkt_check_every"] = cd_kkt_check_every_eff
+
+        lasso_diff_cache_key = _make_lasso_coef_diff_cache_key(
+            X_std=X_std,
+            X_knock=X_knock_dev,
+            y=y_arr,
+            random_state=random_state,
+            backend_name=backend_name,
+            max_iter_eff=int(max_iter_eff),
+            tol_eff=float(tol_eff),
+            cv_folds_eff=int(cv_folds_eff),
+            n_alphas_eff=int(n_alphas_eff),
+            lasso_cv_impl=effective_cv_impl,
+            fast_profile_eff=fast_profile_eff,
+            knockpy_style=bool(knockpy_style),
+            _tokens=input_tokens,
+        )
+        cached_w = _lasso_diff_cache_get(lasso_diff_cache_key)
+        if cached_w is not None:
+            return xp_asarray(cached_w, dtype=xp.float64, xp=xp, ref_arr=X_std)
+
+        Z = xp.concatenate([X_std, X_knock_dev], axis=1)
+
+        # Knockpy-style symmetry preservation: permute [X, Xk] jointly, then undo at the end.
+        inds, rev_inds = _random_permutation_inds(2 * p, random_state=random_state)
+        alphas = np.logspace(-4.0, 4.0, base=10.0, num=int(n_alphas_eff))
+
+        if effective_cv_impl == "sklearn":
+            Z_np = _to_numpy(Z).astype(np.float64, copy=False)
+            y_np = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
+            Z_perm = Z_np[:, inds]
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model = linear_model.LassoCV(
+                    alphas=alphas,
+                    cv=int(cv_folds_eff),
+                    verbose=False,
+                    max_iter=int(max_iter_eff),
+                    tol=float(tol_eff),
+                ).fit(Z_perm, y_np)
+            coef_perm = np.asarray(model.coef_, dtype=np.float64).reshape(-1)
         else:
-            alpha_select_kwargs["n_alphas"] = int(n_alphas_eff)
+            from statgpu.linear_model.wrappers._lasso import (
+                _DISABLE_LASSO_CV_CACHE,
+                _fit_lasso_single_alpha_fast,
+                _select_lasso_alpha_cv,
+            )
 
-        alpha = _select_lasso_alpha_cv(
-            Z_perm,
-            y_fit,
-            **alpha_select_kwargs,
-        )
+            use_cupy_native = str(backend_name).lower() == "cupy"
+            use_torch_native = str(backend_name).lower() == "torch" and hasattr(Z, 'shape')
+            if use_cupy_native:
+                import cupy as cp
 
-        fit_out = _fit_lasso_single_alpha_fast(
-            Z_perm,
-            y_fit,
-            alpha=float(alpha),
-            fit_intercept=fit_intercept_eff,
-            max_iter=int(max_iter_eff),
-            tol=tol_eff,
-            device="cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
-            stopping="coef_delta",
-            cpu_solver="coordinate_descent",
-            cd_kkt_check_every=int(alpha_select_kwargs.get("cd_kkt_check_every", 1)),
-        )
+                inds_device = cp.asarray(inds, dtype=cp.int64)
+                Z_perm = xp.asarray(Z, dtype=xp.float64)[:, inds_device]
+                y_fit = xp.asarray(y_model, dtype=xp.float64).reshape(-1)
+            elif use_torch_native:
+                import torch
+                inds_tensor = torch.tensor(inds, dtype=torch.int64, device=Z.device)
+                Z_perm = Z[:, inds_tensor]
+                y_fit = y_model.reshape(-1)
+            else:
+                Z_np = _to_numpy(Z).astype(np.float64, copy=False)
+                Z_perm = Z_np[:, inds]
+                y_fit = _to_numpy(y_model).astype(np.float64, copy=False).reshape(-1)
 
-        coef_perm = np.asarray(fit_out["coef"], dtype=np.float64).reshape(-1)
-    if coef_perm.shape[0] != 2 * p:
-        raise RuntimeError("lasso_coef_diff produced unexpected coefficient shape")
+            problem_size = int(Z_perm.shape[0]) * int(Z_perm.shape[1])
 
-    coef = coef_perm[rev_inds]
+            fit_intercept_eff = bool(knockpy_style)
+            if (
+                random_state is None
+                or input_tokens is None
+                or any(tok is None for tok in input_tokens)
+            ):
+                alpha_cache_key = _DISABLE_LASSO_CV_CACHE
+            else:
+                tok_x, tok_xk, tok_y = input_tokens
+                alpha_cache_key = (
+                    "knockoff_lasso_cv_v2",
+                    tok_x,
+                    tok_xk,
+                    tok_y,
+                    int(random_state),
+                    str(backend_name).lower(),
+                    bool(knockpy_style),
+                    str(fast_profile_eff).lower(),
+                    int(cv_folds_eff),
+                    int(n_alphas_eff),
+                    int(max_iter_eff),
+                    float(tol_eff),
+                    _int_array_signature(inds),
+                )
+            alpha_select_kwargs = {
+                "cv_folds": int(cv_folds_eff),
+                "random_state": random_state,
+                "fit_intercept": fit_intercept_eff,
+                "device": "cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
+                "max_iter": int(max_iter_eff),
+                "tol": tol_eff,
+                "cpu_solver": "coordinate_descent",
+                "cache_key": alpha_cache_key,
+            }
+            if bool(knockpy_style):
+                # Match knockpy-oriented branch settings used by the sklearn path as closely as possible.
+                alpha_select_kwargs["alphas"] = alphas
+                alpha_select_kwargs["method"] = "glmnet"
+                # For large designs, reduce full KKT scan frequency to lower CV overhead.
+                cd_kkt_check_every_eff = 4 if problem_size >= 1_000_000 else 2
+                if fast_profile_eff == "moderate":
+                    cd_kkt_check_every_eff = max(cd_kkt_check_every_eff, 6)
+                elif fast_profile_eff == "aggressive":
+                    cd_kkt_check_every_eff = max(
+                        cd_kkt_check_every_eff,
+                        12 if problem_size >= 2_000_000 else 8,
+                    )
+                alpha_select_kwargs["cd_kkt_check_every"] = cd_kkt_check_every_eff
+            else:
+                alpha_select_kwargs["n_alphas"] = int(n_alphas_eff)
 
-    W_np = np.abs(coef[:p]) - np.abs(coef[p:])
-    _lasso_diff_cache_put(lasso_diff_cache_key, W_np)
-    return xp.asarray(W_np, dtype=xp.float64)
+            alpha = _select_lasso_alpha_cv(
+                Z_perm,
+                y_fit,
+                **alpha_select_kwargs,
+            )
+
+            fit_out = _fit_lasso_single_alpha_fast(
+                Z_perm,
+                y_fit,
+                alpha=float(alpha),
+                fit_intercept=fit_intercept_eff,
+                max_iter=int(max_iter_eff),
+                tol=tol_eff,
+                device="cuda" if str(backend_name).lower() in ("cupy", "torch") else "cpu",
+                stopping="coef_delta",
+                cpu_solver="coordinate_descent",
+                cd_kkt_check_every=int(alpha_select_kwargs.get("cd_kkt_check_every", 1)),
+            )
+
+            coef_perm = np.asarray(fit_out["coef"], dtype=np.float64).reshape(-1)
+        if coef_perm.shape[0] != 2 * p:
+            raise RuntimeError("lasso_coef_diff produced unexpected coefficient shape")
+
+        coef = coef_perm[rev_inds]
+
+        W_np = np.abs(coef[:p]) - np.abs(coef[p:])
+        _lasso_diff_cache_put(lasso_diff_cache_key, W_np)
+        return xp_asarray(W_np, dtype=xp.float64, xp=xp, ref_arr=X_std)
 
 
 def _compute_w_statistics(
@@ -974,42 +1016,59 @@ def _compute_w_statistics(
 
 def _knockoff_threshold_and_path(W, q: float, offset: int):
     q_f = _validate_q(q)
+    if isinstance(offset, (bool, np.bool_)) or not isinstance(offset, (int, np.integer)):
+        raise ValueError("offset must be 0 or 1")
+    offset_i = int(offset)
+    if offset_i not in (0, 1):
+        raise ValueError("offset must be 0 or 1")
+
     W_np = np.asarray(_to_numpy(W), dtype=np.float64).reshape(-1)
+    if not np.all(np.isfinite(W_np)):
+        raise ValueError("W must contain only finite values")
     if W_np.size == 0:
         return float(np.inf), 0.0, []
 
     abs_w = np.abs(W_np)
-    if not np.any(abs_w > 0):
+    nonzero_mask = abs_w > 0.0
+    if not np.any(nonzero_mask):
         return float(np.inf), 0.0, []
 
-    inds = np.argsort(-abs_w, kind="stable")
-    negatives = np.cumsum(W_np[inds] <= 0)
-    positives = np.cumsum(W_np[inds] > 0)
-    positives[positives == 0] = 1
-    hat_fdrs = (negatives + int(offset)) / positives
+    w_nz = W_np[nonzero_mask]
+    abs_nz = abs_w[nonzero_mask]
 
-    trajectory: List[Dict[str, float]] = []
-    for rank, idx in enumerate(inds):
-        trajectory.append(
-            {
-                "rank": int(rank + 1),
-                "threshold": float(abs_w[idx]),
-                "fdr_hat": float(min(1.0, hat_fdrs[rank])),
-                "n_selected": int(positives[rank]),
-            }
-        )
+    # Sort strictly nonzero statistics by descending |W| and evaluate each
+    # complete equal-|W| tie group once so selection and estimated_fdr are
+    # permutation-invariant and match the full-threshold sets.
+    order = np.argsort(-abs_nz, kind="stable")
+    w_sorted = w_nz[order]
+    abs_sorted = abs_nz[order]
 
-    if np.any(hat_fdrs <= q_f):
-        valid = np.where(hat_fdrs <= q_f)[0]
-        chosen_rank = int(valid.max())
-        chosen_threshold = float(abs_w[inds[chosen_rank]])
-        if chosen_threshold == 0.0:
-            positive_w = W_np[W_np > 0.0]
-            if positive_w.size > 0:
-                chosen_threshold = float(np.min(positive_w))
-            else:
-                chosen_threshold = float(np.inf)
-        chosen_fdr = float(min(1.0, hat_fdrs[chosen_rank]))
+    if abs_sorted.size == 1:
+        group_ends = np.array([0], dtype=np.intp)
+    else:
+        change = np.flatnonzero(abs_sorted[:-1] != abs_sorted[1:])
+        group_ends = np.concatenate((change, np.array([abs_sorted.size - 1], dtype=np.intp)))
+
+    thresholds_desc = abs_sorted[group_ends]
+    pos_counts = np.cumsum(w_sorted > 0.0, dtype=np.int64)[group_ends]
+    neg_counts = np.cumsum(w_sorted < 0.0, dtype=np.int64)[group_ends]
+    ratios = (neg_counts + offset_i) / np.maximum(pos_counts, 1)
+
+    trajectory: List[Dict[str, float]] = [
+        {
+            "rank": int(rank_idx + 1),
+            "threshold": float(thresholds_desc[rank_idx]),
+            "fdr_hat": float(min(1.0, ratios[rank_idx])),
+            "n_selected": int(pos_counts[rank_idx]),
+        }
+        for rank_idx in range(thresholds_desc.size)
+    ]
+
+    eligible = np.flatnonzero(ratios <= q_f)
+    if eligible.size > 0:
+        chosen_idx = int(eligible[-1])
+        chosen_threshold = float(thresholds_desc[chosen_idx])
+        chosen_fdr = float(min(1.0, ratios[chosen_idx]))
         return chosen_threshold, chosen_fdr, trajectory
 
     return float(np.inf), 0.0, trajectory

@@ -1,7 +1,7 @@
 # Knockoff Feature Selection
 
 > Language: English  
-> Last updated: 2026-12-31  
+> Last updated: 2027-01-02  
 > This page: Principles and method choice  
 > Switch: [Chinese](../../../cn/models/feature-selection/knockoff.md)
 
@@ -104,25 +104,27 @@ select none. `fdr_control="knockoff_plus"` uses the numerator offset 1 and is
 the default. `fdr_control="knockoff"` uses offset 0 and has a different
 modified-FDR target; it is not a numerical approximation to knockoff+.
 
-### Tied-statistic limitation
+<a id="tied-statistic-limitation"></a>
 
-The current implementation evaluates partially accumulated tied groups before
-selecting the whole threshold group. For W=[8,8,-8] and q=0.5, it can report
-threshold 8 and estimated_fdr=0.5, although the full threshold ratio is
-(1+1)/2=1 and the theoretical rule selects none. Do not interpret tied-threshold
-output as nominal knockoff+ FDR control. The same counting limitation affects
-offset-0 `knockoff`. Extra draws, a coefficient refit or a different device do
-not repair it. Check ties as well as construction validity.
+### Complete tie-group threshold evaluation
+
+Candidate thresholds are evaluated over complete equal-`|W|` tie groups using
+strictly positive candidate values (`|W| > 0`). For `W=[8,8,-8]` and `q=0.5`,
+the complete knockoff+ ratio is `(1+1)/2=1`, which exceeds `q`, so no features
+are selected and the result is invariant to column permutations. The same
+complete-group rule applies to offset-0 `knockoff`. Zero statistics (`W == 0`)
+are never candidate thresholds or counted as negative statistics.
 
 <a id="outputs"></a>
 ## Read the selection and its uncertainty
 
 `selected_features` contains zero-based original-column indices; `W` gives the
 competition statistics and `threshold` the cutoff. `estimated_fdr` is the
-threshold-rule estimate, not the realized false-discovery fraction or a
-per-feature p-value. `q_trajectory` contains rank diagnostics, which do not
-certify full tied-group counts. Inspect `metadata` to learn what construction
-and draw count actually ran.
+threshold-rule estimate (clipped to 1.0 for reporting while eligibility uses
+the unclipped ratio), not the realized false-discovery fraction or a
+per-feature p-value. `q_trajectory` contains one entry per distinct positive
+`|W|` tie group with the actual selection count `count(W >= t)` (not floored at
+1). Inspect `metadata` to learn what construction and draw count actually ran.
 
 For valid inputs, an empty selection can mean that no threshold qualified.
 Then `threshold` is infinity and the implementation reports
@@ -150,22 +152,24 @@ successful fit before treating its output as a result for the new data.
 To put these principles into practice, follow the
 [Fixed-X tutorial](knockoff-fixed-x.md): construct a controlled, centered QR
 pair, verify all matched-pair Gram conditions, generate a Gaussian response,
-and apply the filter and selector. The n≥2p+1 requirement belongs to this
-special simulation; the QR design must not replace measured predictors.
+and apply the filter and selector. The QR design is a special simulation
+requiring n≥2p+1 and must not replace measured predictors.
 The separate [Model-X example](knockoff-model-x.md) starts from a known
 independent Gaussian feature distribution and allows a nonlinear response.
 
-### Generated fixed-X centering limitation
+<a id="generated-fixed-x-centering-limitation"></a>
 
-Automatic fixed-X construction centers X but can leave Xk with nonzero column
-means. For response-centered statistics, raw Gram equality then need not survive
-P=I−11ᵀ/n: XᵀPX and XkᵀPXk can differ, losing the usual null score-pair
-symmetry even without ties or with n>2p. Increasing n alone does not repair it.
-Do not claim nominal FDR control from raw Grams alone. A valid external pair
-must satisfy the complete conditions after projection; merely centering the
-generated Xk afterward can destroy its Gram constraints. The
-[Fixed-X construction explanation](knockoff-fixed-x.md) gives the details and
-an explicit counterexample.
+### Generated fixed-X centering and sample size
+
+Automatic fixed-X construction centers X to unit L2 column norm and
+orthogonalizes the knockoff complement against both X and the constant
+intercept direction. Generated Xk therefore has zero column means and preserves
+Gram equalities under P=I−11ᵀ/n (`XᵀPX = XkᵀPXk` and `XᵀPXk = Σ − S`),
+requiring `n ≥ 2p + 1` and full column rank. A valid external pair must still
+satisfy the complete matched-pair conditions after any intercept or nuisance
+projection; merely centering an arbitrary Xk afterward can destroy its Gram
+constraints. See the [Fixed-X construction explanation](knockoff-fixed-x.md)
+for details and boundary checks.
 
 ## Threshold rules and construction assumptions
 
@@ -203,13 +207,12 @@ This does not promise cross-backend equality or FDR control. See
 
 ## Repeated Lasso-statistic calls
 
-Seeded Lasso calls can reuse stale statistics after X, y or Xk is changed in
-place, or after input memory is recycled. A fresh selector alone is not a
-remedy. Use a fresh Python process for each changed-data analysis. The
+Seeded Lasso calls use content-keyed, thread-safe caches keyed by full array
+contents, shape, dtype, and device (rather than memory pointers), so in-place
+changes to X, y, or Xk and recycled allocations invalidate cached entries
+automatically. `random_state=None` disables seeded cache reuse. See the
 [cache reference](../../reference/feature-selection-api.md#repeated-lasso-statistic-calls)
-explains two alternatives and their conditions: copy all supplied float64 NumPy
-inputs and retain the old arrays, or use `random_state=None` and give up
-seed-based repeatability.
+for details and an example with explicit input snapshots.
 
 ## Choosing a Lasso computational profile
 

@@ -211,7 +211,7 @@ def test_each_lesson_matches_full_threshold_counts_and_numeric_interpretation(la
         row = result.q_trajectory[rank - 1]
         assert row["rank"] == rank
         assert row["threshold"] == pytest.approx(t)
-        assert row["n_selected"] == max(int(pos), 1)
+        assert row["n_selected"] == int(pos)
         assert row["fdr_hat"] == pytest.approx(min(float(ratio), 1))
     if page == "knockoff-model-x":
         np.testing.assert_array_equal(result.selected_features, np.arange(6))

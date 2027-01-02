@@ -215,7 +215,7 @@ def test_seed_contract_scopes_repeatability_and_preserves_other_limitations(lang
         assert ("cross-GPU" in text if language == "en" else "跨 GPU" in text)
         assert ("seed 0" in text if language == "en" else "种子 0" in text)
         assert ("same construction noise" in text if language == "en" else "相同的构造噪声" in text)
-        assert ("Lasso cache limitation" in text if language == "en" else "Lasso 缓存限制" in text)
+        assert ("content-keyed" in text if language == "en" else "按内容键值" in text)
         assert "NumPy" in text and "fixed-x" in text.lower()
     assert "reproducibility-of-generated-torch-model-x" in reference
     for consumer in (model_x_knockoff_filter, knockoff_filter, KnockoffSelector):

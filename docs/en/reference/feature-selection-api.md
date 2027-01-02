@@ -1,7 +1,7 @@
 # Feature-selection API reference
 
 > Language: English  
-> Last updated: 2026-12-31
+> Last updated: 2027-01-02
 > Switch: [Chinese](../../cn/reference/feature-selection-api.md)
 
 This page covers all eight exports of `statgpu.feature_selection`: `StepwiseSelector`, `stepwise_selection`, `KnockoffResult`, `knockoff_filter`, `fixed_x_knockoff_filter`, `model_x_knockoff_filter`, `KnockoffSelector`, and `FixedXKnockoffSelector`. All except `KnockoffResult` also have top-level `statgpu` aliases. These classes do not inherit BaseEstimator's p-value/bootstrap helpers.
@@ -106,8 +106,8 @@ externally validated model-X Xk bypasses random construction. Validate
 feature-pair exchangeability and conditional independence from y given X, not
 just shape or device compatibility. Use `compat_mode="statgpu"` and, for a
 Lasso statistic, explicit `lasso_cv_impl="statgpu"` to avoid requesting a
-compatibility CPU route. Statistical, threshold and Lasso-cache limitations
-still apply; fixed-X has its separate matched-design assumptions.
+compatibility CPU route. Statistical assumptions still apply; fixed-X has its
+separate matched-design assumptions.
 
 ### Torch Lasso device routing
 
@@ -121,8 +121,8 @@ and to fixed-X. Explicit `lasso_cv_impl="statgpu"` does not remove it; requestin
 
 For native Torch CPU statistics, use `corr_diff` or `ols_coef_diff` when that
 statistic is appropriate. For CPU Lasso, use NumPy X/y and any supplied Xk with
-`backend="numpy"`. This statistic-routing restriction is separate from the
-Lasso cache limitation below and from construction's device/seed behavior.
+`backend="numpy"`. This statistic-routing restriction is separate from
+content-keyed Lasso caching below and from construction's device/seed behavior.
 
 ### Seeded Torch model-X construction
 
@@ -137,39 +137,27 @@ For native Torch/CuPy construction, `random_state=None` uses seed 0 for each
 draw, so repeated draws use the same construction noise; use an integer
 for repeatable, separately seeded draws. NumPy
 construction with `None` remains unseeded. A valid supplied `Xk` bypasses
-construction. Check statistic repeatability separately, especially for the
-Lasso cache limitation below. See the
+construction. Seeded Lasso statistics use content-keyed caching as described
+below. See the
 [reproducibility guidance](../models/feature-selection/knockoff-model-x.md#reproducibility-of-generated-torch-model-x).
 
 <a id="repeated-lasso-statistic-calls"></a>
 
 ### Repeated Lasso-statistic calls
 
-Seeded `method="lasso_coef_diff"` calls can return stale statistics after X, y,
-or Xk is modified in place: cached statistics and native Lasso tuning use input
-memory identity rather than current values. The reuse spans functions and
-selector instances. Recycled array memory can create the same risk; simply
-creating a fresh selector or deleting earlier arrays is not a reliable remedy.
+Seeded `method="lasso_coef_diff"` calls and internal Lasso CV tuning use
+content-keyed, thread-safe caches keyed by full array contents (chunked BLAKE2b
+digest), shape, dtype, device, and effective solver settings rather than raw
+memory addresses. In-place mutations of `X`, `y`, or `Xk`, noncontiguous views,
+and recycled memory allocations automatically invalidate cached entries across
+functions and selector instances; oversized, masked, or object-dtype inputs
+bypass the cache cleanly.
 
-For deterministic changed-data analyses, use a fresh Python process per call.
-For **supplied float64 NumPy X/y/Xk**, fresh copies of all three inputs also avoid stale reuse when
-every earlier input remains alive and unchanged. The following small example
-keeps those copies explicitly; its orthogonal centered X/Xk pairs satisfy the
-fixed-X Gram constraints after centering. This special full-rank QR design
-requires n≥2p+1 and is not a general solution for arbitrary X. It avoids the
-automatic construction’s centering defect, while the response, statistic and
-threshold assumptions still apply. This memory-retention workaround can be expensive for
-large analyses. With internally generated knockoffs, prefer process isolation
-because temporary construction arrays are not retained by the caller.
-
-This small cache example checks which W is largest, not a discovery guarantee:
-its noiseless responses illustrate input changes, and p=4 at the default q=0.1
-cannot yield a knockoff+ discovery. For a Gaussian-response selection workflow,
-use the [centered-pair tutorial](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example).
-
-Start the following block in a fresh Python process. Re-running it in an old
-notebook namespace does not keep references from earlier runs alive; restart
-the process if those arrays have already been released.
+The small example below compares two responses on the same orthogonal centered
+QR design (`n≥2p+1`) using explicit snapshots; it checks which W is largest
+rather than a discovery guarantee (`p=4` at default `q=0.1` cannot yield a
+knockoff+ discovery). For a Gaussian-response selection workflow, use the
+[centered-pair tutorial](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example).
 
 <!-- api-example: knockoff-fresh-inputs -->
 ```python
@@ -228,29 +216,32 @@ These selectors do not fit a response-prediction model and supply no `predict`, 
 | `W` | NumPy `float64` feature statistics `(p,)`, even when numerical work used GPU. Larger positive values favor the original feature. |
 | `threshold` | Selection threshold; infinity can represent no eligible threshold. |
 | `q`, `estimated_fdr` | Requested target and the threshold-rule estimate, not the unknowable realized false-discovery proportion. |
-| `q_trajectory` | Per stable-sorted rank dictionaries with `rank`, `threshold`, `fdr_hat`, `n_selected`. `fdr_hat` is clipped at 1; `n_selected` is the positive-prefix count floored at 1. These rank diagnostics do not certify the full selected set when absolute statistics tie. |
+| `q_trajectory` | One dictionary per distinct positive `|W|` tie group (in descending threshold order) with `rank`, `threshold`, `fdr_hat` (clipped to 1.0 for reporting; eligibility uses unclipped ratios), and `n_selected` (exact `count(W >= threshold)`, not floored at 1). |
 | `knockoff_type`, `method`, `fdr_control`, `random_state`, `backend` | Method/configuration labels. |
 | `metadata` | Construction/statistic details such as data dimensions, knockoff source and draw count; inspect actual execution information for compatibility paths. |
 | `to_dict()` | Dictionary of all fields, converting W/indices to lists; does not refit. |
 
 ## Statistical and backend boundaries
 
-The theoretical knockoff+ threshold must count **all** features at each distinct absolute-statistic threshold. Current tied-|W| handling can select a partial-prefix threshold and understate its estimated FDR before selecting the entire tie. For W=[8,8,-8], q=0.5, the implementation can select [0,1] with estimated_fdr=0.5 while the full theoretical ratio equals 1. Do not claim nominal FDR control for these tied-threshold outputs; see the [learner warning](../models/feature-selection/knockoff.md#tied-statistic-limitation).
+Knockoff thresholding evaluates **all** features in each complete distinct
+positive `|W|` tie group using strictly positive candidate thresholds. For
+`W=[8,8,-8]` and `q=0.5`, the full knockoff+ ratio is `(1+1)/2=1`, so no
+features are selected regardless of column order; offset-0 `knockoff` likewise
+uses complete tie-group counts. See the
+[threshold explanation](../models/feature-selection/knockoff.md#tied-statistic-limitation).
 
-
-
-Generated fixed-X construction usually requires n≥2p and full column rank,
-but centers X without ensuring centered Xk. Its response-centered statistics
-can therefore have unequal projected Gram matrices and lose the usual null
-score-pair exchangeability, even without threshold ties or when n>2p. Increasing
-n alone does not repair this. Do not infer nominal FDR control from valid raw
-Grams or absence of ties. See the [centering explanation](../models/feature-selection/knockoff-fixed-x.md#generated-fixed-x-centering-limitation).
+Generated fixed-X construction centers `X` to unit L2 column norm and
+orthogonalizes the knockoff complement against both `X` and the constant
+intercept direction, requiring `n≥2p+1` and full column rank. Generated `Xk`
+therefore has zero column means and preserves both raw and projected Gram
+equalities under `P = I - 1 1^T / n`. See the
+[centering explanation](../models/feature-selection/knockoff-fixed-x.md#generated-fixed-x-centering-limitation).
 
 A supplied Xk bypasses construction. Check the complete matched-pair conditions
 after the intercept/nuisance projection as well as shape and rank. The centered
-[matched-pair tutorial](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example) avoids this geometry defect for its special orthogonal design
-with n≥2p+1; it is not a general arbitrary-X repair. Other statistical, threshold
-and cache limitations remain.
+[matched-pair tutorial](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example) illustrates a controlled orthogonal design
+with n≥2p+1 rather than a replacement for arbitrary observed X. Statistical
+model assumptions still apply.
 
 The fixed-X finite-sample interpretation uses a Gaussian linear response with
 independent homoskedastic normal errors. Model-X instead assumes valid

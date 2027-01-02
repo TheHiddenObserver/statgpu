@@ -2,6 +2,14 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — knockoff threshold ties, content-keyed caches, intercept-orthogonal fixed-X, and Torch model-X seed contracts
+
+- Evaluated knockoff thresholds in `_knockoff_threshold_and_path` at complete distinct positive `|W|` tie-group boundaries (`offset` in `{0, 1}`), excluding `W == 0` from candidate thresholds and negative counts, rejecting non-finite `W`, and reporting exact `count(W >= t)` in `q_trajectory["n_selected"]` so selection and `estimated_fdr` are permutation-invariant and match complete-threshold ratios across all knockoff entrypoints (#185).
+- Replaced pointer-based and 100-row-sampled array cache tokens with a shared full-content, device-aware chunked BLAKE2b token (`_array_content_token` in `statgpu/backends/_utils.py`) across both `_LASSO_DIFF_CACHE` (now protected by `_LASSO_DIFF_CACHE_LOCK` and keyed by effective `cv_impl`) and `_LASSO_CV_ALPHA_CACHE`, preserving input device placement on returned `W` and invalidating stale entries on in-place mutations, non-contiguous views, unsampled-row edits, or recycled memory (#211).
+- Made generated fixed-X knockoff construction in `_build_fixed_x_knockoffs` orthogonal to both `X_std` and the constant intercept direction via reduced QR on `[ones_col, X_std, A]` (requiring `n_samples >= 2 * n_features + 1` and `n_features >= 1`) with CuPy device-context preservation, ensuring zero-mean generated `Xk`, projected Gram preservation under `P = I - 1 1^T / n`, and shift invariance across NumPy, CuPy, and Torch (#232).
+- Confirmed and hardened native Torch model-X `random_state` isolation on `X_std.device` (already repaired via local seeded `torch.Generator` in `_build_model_x_knockoffs`, with added CuPy device-context hygiene) and added end-to-end CPU + physical CUDA regression coverage across `model_x_knockoff_filter`, `knockoff_filter`, and `KnockoffSelector` (#242).
+- Flipped the `#232` strict xfail in `dev/tests/test_pr168_linear_independent_cycle4.py`, updated bilingual knockoff docs/docstrings and doc-contract tests in lockstep, and registered `dev/tests/test_p1_batch3a_knockoff.py` in `.github/workflows/test.yml`.
+
 ## Unreleased — silent-ignore fixes and NaN/domain validation guards
 
 - Rejected unsupported HC/HAC `cov_type` and non-`None` `hac_maxlags` on sparse Gaussian `debiased` inference with `NotImplementedError` across `ElasticNet`, `PenalizedLinearRegression`, `PenalizedGeneralizedLinearModel`, and `PenalizedGLM_CV` (including pre-CV validation and runtime defense-in-depth), recorded `cov_type="nonrobust"` in `DebiasedInferenceResult`, and aligned `PenalizedLinearRegression.summary()` covariance reporting (#180).

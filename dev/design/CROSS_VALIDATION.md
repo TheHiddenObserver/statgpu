@@ -135,7 +135,7 @@ The current implementation represents each of `X`, `y`, and `sample_weight` thro
 
 The final-refit `solver` is intentionally absent when it cannot change CV scoring. Cache hits return cloned NumPy arrays for the selection payload so callers cannot mutate stored evidence.
 
-The LRU capacity defaults to **64** and is controlled at import time by `STATGPU_LASSO_CV_CACHE_SIZE`. Capacity, hashing strategy, sampled-content identity, and helper names are internal performance contracts and should remain here rather than in either public CV page.
+The LRU capacity defaults to **64** and is controlled at import time by `STATGPU_LASSO_CV_CACHE_SIZE`. Capacity, hashing strategy, content-hash identity, and helper names are internal performance contracts and should remain here rather than in either public CV page.
 
 ## 7. Performance implementation notes
 

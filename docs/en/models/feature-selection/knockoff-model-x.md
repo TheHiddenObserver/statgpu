@@ -1,7 +1,7 @@
 # Model-X Knockoff Selection
 
 > Language: English  
-> Last updated: 2026-12-31  
+> Last updated: 2027-01-02  
 > This page: Model-X tutorial  
 > Switch: [Chinese](../../../cn/models/feature-selection/knockoff-model-x.md)
 
@@ -59,15 +59,16 @@ absolute inner products with the centered response, not normalized correlation
 coefficients or p-values. A positive W_j favors the original feature; its
 magnitude depends on the input scale and sample size.
 
-The intended knockoff+ rule checks each distinct positive value of |W| as a
+The knockoff+ rule checks each distinct positive value of |W| as a
 candidate T. Count **all** features with W≤−T and **all** with W≥T, including
 every tie, and form (1+#{W≤−T})/max(1,#{W≥T}). Choose the smallest T whose
 ratio is at most the prespecified FDR target q, then select the original features with W≥T. If no candidate
 qualifies, select none. The extra 1 is the knockoff+ offset; offset-0 `knockoff`
-removes it and has a different modified-FDR target. This defines the rule whose
-current implementation limitations are discussed next; it does not resolve them.
+removes it and has a different modified-FDR target.
 
-## Before the first call: choose q and check threshold limitations
+<a id="before-the-first-call-choose-q-and-check-threshold-limitations"></a>
+
+## Before the first call: choose q and understand threshold behavior
 
 Prespecify the hypothesis family, q and statistic. For knockoff+, the minimum
 possible threshold ratio is 1/p for p candidate features; q=0.20 needs at least five positive discoveries
@@ -82,13 +83,13 @@ configurations fail immediately.
 
 <a id="tied-statistic-limitation"></a>
 
-The current threshold implementation can mishandle tied absolute W values:
-it counts a partial tied group, then selects the whole threshold group. For
-W=[8,8,-8] and q=0.5, it can report 0.5 when the full knockoff+ ratio is
-(1+1)/2=1. Do not interpret those outputs as nominal FDR control. Offset-0
-`knockoff` is affected too. More draws, a refit or a different device do not fix
-this counting problem. The example below has no tied absolute W values; see
-the [shared threshold explanation](knockoff.md#tied-statistic-limitation).
+Tied absolute W values are evaluated over complete equal-`|W|` tie groups using
+strictly positive candidate thresholds (`|W| > 0`). For W=[8,8,-8] and q=0.5,
+the complete knockoff+ ratio is (1+1)/2=1, so no features are selected and the
+output is permutation-invariant. Offset-0 `knockoff` applies the same complete
+tie-group rule (`(0+1)/2=0.5`), and zero statistics are excluded from candidate
+thresholds and negative counts. The example below has untied W values; see the
+[shared threshold explanation](knockoff.md#tied-statistic-limitation).
 
 ## A complete CPU example with a known Gaussian feature law
 
@@ -240,7 +241,7 @@ larger requested count. Inspect `metadata["n_modelx_draws"]` and
 
 Averaging may reduce Monte Carlo variation, at extra cost, but does not by
 itself establish an FDR theorem for the averaged statistic or repair an invalid
-feature model. It also does not repair tied-threshold counts.
+feature model.
 
 ### Compatibility construction and metadata
 
@@ -270,16 +271,15 @@ validate an estimated feature law. Choose the statistic and any
 CV folds, candidate penalties, iteration budgets and tolerance, changing W and
 selected features as well as runtime.
 
-### Lasso cache limitation
+<a id="lasso-cache-limitation"></a>
 
-Seeded `lasso_coef_diff` can reuse stale statistics after in-place input changes
-or earlier input memory is reused. A new selector does not isolate that cache.
-Use a fresh Python process for repeatable changed-data analyses. For supplied
-float64 NumPy X/y/Xk, fresh copies of all three also avoid stale reuse if every
-previous input remains alive and unchanged; prefer process isolation for
-automatically generated Xk. `random_state=None` disables seeded reuse but loses
-seed-based repeatability. See the
-[full Lasso warning](../../reference/feature-selection-api.md#repeated-lasso-statistic-calls).
+### Content-keyed Lasso caching
+
+Seeded `lasso_coef_diff` uses content-keyed, thread-safe caches (hashing full
+array contents, shape, dtype, and device), so in-place input updates or
+recycled memory invalidate cached entries automatically across functions and
+selectors. `random_state=None` disables seeded cache reuse. See the
+[Lasso caching reference](../../reference/feature-selection-api.md#repeated-lasso-statistic-calls).
 
 ### Torch construction and Lasso are different device choices
 
@@ -303,8 +303,8 @@ For native generated knockoffs (`compat_mode="statgpu"`, `Xk=None`), an integer
 Torch RNG, within the same backend, dtype, device and software environment.
 This also applies through the unified filter and selector. It is neither a
 cross-backend/cross-GPU equality guarantee nor a guarantee of empirical FDR
-control; check statistic
-repeatability separately, especially for Lasso.
+control; seeded Lasso statistics are separately cached with content-keyed
+invalidation as described above.
 
 With `random_state=None`, native Torch/CuPy construction uses seed 0 for each
 draw, so repeated draws use the same construction noise. Use an integer for
@@ -313,8 +313,7 @@ unseeded. A supplied, externally validated Model-X Xk bypasses random
 construction; the caller controls its randomness, as in the CPU example.
 Validation must address exchangeability and conditional independence from y
 given X, not merely shape or device agreement. Fixed-X has its own matched-design
-and response assumptions. These seed rules are separate from the Lasso cache
-limitation above. See the
+and response assumptions. See the
 [seed contract](../../reference/feature-selection-api.md#seeded-torch-model-x-construction).
 
 ## References and next steps

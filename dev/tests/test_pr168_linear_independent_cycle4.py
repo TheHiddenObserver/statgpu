@@ -348,21 +348,25 @@ def test_lasso_admm_rho_should_reach_direct_and_cv_final_solver(monkeypatch, req
         raise _IgnoredADMMRho(f'final solver received rho={calls[-1]!r}, requested {requested!r}')
 
 
-@pytest.mark.xfail(strict=True, raises=_UncenteredFixedXGram,
-                   reason='Issue #232: generated fixed-X Xk is not centered')
-@pytest.mark.parametrize('n,p', [(2, 1), (30, 6)])
+@pytest.mark.parametrize('n,p', [(3, 1), (30, 6)])
 def test_generated_fixedx_should_preserve_gram_after_response_projection(n, p):
-    X = np.array([[-1.], [1.]]) if n == 2 else np.random.default_rng(123).normal(size=(n, p))
+    X = np.array([[-1.], [0.], [1.]]) if n == 3 else np.random.default_rng(123).normal(size=(n, p))
     X = _standardize_design(X, np)
     Xk = _build_fixed_x_knockoffs(X, 7, np)
+    np.testing.assert_allclose(Xk.mean(axis=0), 0.0, atol=1e-12)
     np.testing.assert_allclose(X.T @ X, Xk.T @ Xk, atol=1e-12)
     P = np.eye(n) - np.ones((n, n))/n
     # This is a covariance identity, not a measured population-FDR assertion.
     expected = X.T @ P @ X
     observed = Xk.T @ P @ Xk
     assert observed.shape == expected.shape
-    if not np.allclose(expected, observed, rtol=1e-7, atol=1e-12, equal_nan=True):
-        raise _UncenteredFixedXGram(f'projected knockoff Gram {observed!r} differs from {expected!r}')
+    np.testing.assert_allclose(observed, expected, rtol=1e-7, atol=1e-12, equal_nan=True)
+
+
+def test_generated_fixedx_rejects_two_row_single_feature_intercept_boundary():
+    X = _standardize_design(np.array([[-1.], [1.]]), np)
+    with pytest.raises(ValueError, match=r'2 \* n_features \+ 1'):
+        _build_fixed_x_knockoffs(X, 7, np)
 
 
 @pytest.mark.parametrize('language', ['en', 'cn'])
@@ -373,9 +377,8 @@ def test_documented_supplied_pairs_have_valid_projected_geometry(language, marke
     from statgpu.feature_selection import _knockoff_utils as utilities
     from statgpu.linear_model.wrappers import _lasso
 
-    # Each independently executed example starts with the documented fresh-process
-    # precondition. Throwaway EN/CN namespaces must not reuse another example's
-    # pointer-keyed cache after its input references have been released (#211).
+    # Isolate process-global caches so EN/CN documentation examples execute
+    # independently without relying on cross-example cache state.
     monkeypatch.setattr(utilities, '_LASSO_DIFF_CACHE', OrderedDict())
     monkeypatch.setattr(_lasso, '_LASSO_CV_ALPHA_CACHE', OrderedDict())
     ns = _marked(_page(language, 'reference', 'feature-selection-api'), marker)
