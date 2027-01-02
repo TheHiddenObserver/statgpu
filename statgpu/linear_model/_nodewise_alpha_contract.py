@@ -139,6 +139,29 @@ def _validate_feature_report(params, bse, pvalues, conf_int):
         raise FloatingPointError("debiased node-wise inference produced invalid reporting values")
 
 
+def _validate_debiased_covariance_runtime(model):
+    """Defense-in-depth guard: nodewise debiased inference is nonrobust only."""
+    from statgpu.linear_model._gaussian_inference import (
+        validate_cov_type,
+        validate_hac_maxlags,
+    )
+
+    cov_type = validate_cov_type(getattr(model, "cov_type", "nonrobust"))
+    hac_maxlags = getattr(model, "hac_maxlags", getattr(model, "_hac_maxlags", None))
+    if hac_maxlags is not None:
+        validate_hac_maxlags(hac_maxlags)
+    if cov_type != "nonrobust":
+        raise NotImplementedError(
+            f"Debiased inference currently supports cov_type='nonrobust' only "
+            f"(got cov_type={cov_type!r}); robust HC/HAC debiased covariance is not implemented."
+        )
+    if hac_maxlags is not None:
+        raise NotImplementedError(
+            f"Debiased inference does not support HAC covariance and rejects "
+            f"hac_maxlags={hac_maxlags!r}; leave hac_maxlags=None with cov_type='nonrobust'."
+        )
+
+
 def _base_result(model, *, params, bse, statistic, pvalues, conf_int, precision_meta, backend_path):
     numerical_backend = "numpy" if backend_path.startswith("cpu") else backend_path.split("_", 1)[0]
     numerical_device = getattr(model, "_selected_backend_device", None)
@@ -150,6 +173,7 @@ def _base_result(model, *, params, bse, statistic, pvalues, conf_int, precision_
         "numerical_device": numerical_device,
         "reporting_backend": "numpy",
         "reporting_boundary": "post_numerical_inference",
+        "covariance_convention": "nonrobust",
         **precision_meta,
     }
     result = DebiasedInferenceResult(
@@ -162,6 +186,7 @@ def _base_result(model, *, params, bse, statistic, pvalues, conf_int, precision_
         pvalues=pvalues,
         conf_int=conf_int,
         distribution="normal",
+        cov_type="nonrobust",
         precision_method=precision_meta["precision_method"],
         metadata=metadata,
         simultaneous_conf_int=getattr(model, "_conf_int_simultaneous", None),
@@ -176,6 +201,7 @@ def _base_result(model, *, params, bse, statistic, pvalues, conf_int, precision_
 
 
 def _nodewise_cpu_debiased(self, X, y, sample_weight=None):
+    _validate_debiased_covariance_runtime(self)
     if sample_weight is not None:
         raise RuntimeError("node-wise CPU core expects the canonical unweighted working design")
     from statgpu.inference._distributions_backend import get_distribution
@@ -235,6 +261,7 @@ def _nodewise_cpu_debiased(self, X, y, sample_weight=None):
 
 
 def _nodewise_cupy_debiased(self, X_gpu, y_gpu, coef_gpu):
+    _validate_debiased_covariance_runtime(self)
     import cupy as cp
     from statgpu.inference._distributions_backend import norm as dist
 
@@ -297,6 +324,7 @@ def _nodewise_cupy_debiased(self, X_gpu, y_gpu, coef_gpu):
 
 
 def _nodewise_torch_debiased(self, X_torch, y_torch, coef_torch):
+    _validate_debiased_covariance_runtime(self)
     import torch
     from statgpu.inference._distributions_backend import norm as dist
 

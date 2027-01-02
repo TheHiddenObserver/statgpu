@@ -159,8 +159,6 @@ def _check_chi2_result(model, prediction, reference):
         assert_allclose(model.best_score_, expected_cv['best_score'], rtol=1e-10)
 
 
-@pytest.mark.xfail(strict=True, raises=_Chi2ConstructorGammaMismatch,
-                   reason='KernelRidge/CV omit constructor gamma for chi-squared kernels')
 @pytest.mark.parametrize('cls', [kernels.KernelRidge, kernels.KernelRidgeCV])
 @pytest.mark.parametrize('metric', ['chi2', 'chi-squared'])
 def test_chi2_constructor_gamma_should_match_dictionary(cls, metric):

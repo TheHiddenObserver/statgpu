@@ -1,7 +1,7 @@
 # Fixed-X Knockoff 特征选择
 
 > 语言：中文  
-> 最后更新：2026-10-13  
+> 最后更新：2026-12-31  
 > 页面定位：Fixed-X 教程  
 > 切换：[English](../../../en/models/feature-selection/knockoff-fixed-x.md)
 
@@ -65,9 +65,7 @@ W≥T 的原变量；若没有候选阈值满足条件，则不选择任何变�
 计数比最低为 1/p（p 是候选特征数）：q=0.20 要求至少五个 W 为正且达到阈值的特征。即使有
 20 个预测变量，也不保证一定选中特征。
 
-调用筛选函数或拟合选择器前，检查 `np.isfinite(q) and 0 < q < 1`。
-当前验证会漏过 `q=np.nan`，可能返回无效的空选择、`threshold=inf`、
-`estimated_fdr=0.0` 和全为 False 的选择掩码。这一提醒适用于两种阈值规则。
+`q` 必须满足 `np.isfinite(q) and 0 < q < 1`：所有 knockoff 筛选函数与选择器在两种阈值规则下都会在构造和统计量计算前直接以 `ValueError` 拒绝 `q=np.nan`、无穷大、布尔值及越界目标。
 
 <a id="tied-statistic-limitation"></a>
 

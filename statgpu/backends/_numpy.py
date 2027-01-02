@@ -5,6 +5,7 @@ NumPy / SciPy CPU backend.
 import numpy as np
 
 from statgpu.backends._base import BackendBase
+from statgpu.backends._utils import _is_cupy_like
 
 
 class NumpyBackend(BackendBase):
@@ -22,7 +23,7 @@ class NumpyBackend(BackendBase):
         return np
 
     def asarray(self, x, dtype=None):
-        if hasattr(x, "get"):
+        if _is_cupy_like(x):
             # CuPy arrays expose a .get() method that transfers the array from
             # GPU memory to a NumPy ndarray on the host.  We use duck-typing
             # here to avoid importing cupy when it may not be installed.

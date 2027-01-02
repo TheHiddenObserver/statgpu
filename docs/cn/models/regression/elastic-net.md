@@ -1,7 +1,7 @@
 # Elastic Net 弹性网络
 
 > 语言：中文  
-> 最后更新：2026-10-13<br>
+> 最后更新：2026-12-31<br>
 > 页面定位：模型文档  
 > 切换：[English](../../../en/models/regression/elastic-net.md)
 
@@ -145,15 +145,17 @@ beta = soft_threshold(beta_tilde, alpha * l1_ratio * step) / (
 )
 ```
 
-### 收敛检查与停止选项限制
+<a id="收敛检查与停止选项限制"></a>
 
-当前直接高斯拟合会保存 `stopping="coef_delta"` 或 `"kkt"`，但忽略这一选择。
-CPU FISTA/坐标下降和 GPU FISTA 检查系数变化，ADMM 检查原始/对偶残差。
-设置 `stopping="kkt"` 并不能启用有效 KKT 检查，也不能证明最优性。
-特征尺度悬殊时，系数变化很小仍可能伴随较大的 KKT 残差。
-应使用训练数据缩放特征，比较更严格容差与更大迭代预算，精度重要时独立检查
-目标函数或 KKT 残差。单独的 Lasso CV/路径辅助算法有自己的停止逻辑，
-不能据此认证直接拟合或最终重拟合。数值最优性与统计有效性是不同问题。
+### 收敛检查与停止选项
+
+直接 `ElasticNet` 拟合（所有 `[0, 1]` 内的 `l1_ratio`）在 CPU FISTA、CPU 坐标下降和
+GPU FISTA 上均支持 `stopping="coef_delta"`（默认）与 `stopping="kkt"`。使用
+`stopping="kkt"` 时，求解器会计算精确的 Elastic Net KKT 残差并与 `tol` 比较，
+记录 `converged_`（达标为 `True`，耗尽 `max_iter` 为 `False`），并在耗尽迭代预算时发出
+`ConvergenceWarning`。对不支持的求解器（例如 `solver="admm"`），请求 `stopping="kkt"`
+会明确抛出 `ValueError`。特征尺度悬殊仍会减慢近端算法收敛：应使用训练数据缩放特征并检查
+`converged_`。单独的 Lasso CV/路径辅助算法有自己的停止逻辑，数值最优性与统计有效性仍是不同问题。
 
 ## 参数
 
@@ -164,7 +166,7 @@ CPU FISTA/坐标下降和 GPU FISTA 检查系数变化，ADMM 检查原始/对�
 | `fit_intercept` | `True` | 拟合不受惩罚的截距 |
 | `max_iter` | `1000` | 最大求解迭代次数 |
 | `tol` | `1e-4` | 收敛容差 |
-| `stopping` | `"coef_delta"` | 保存 `coef_delta` / `kkt` 请求，当前直接高斯拟合忽略此选项，见前述限制 |
+| `stopping` | `"coef_delta"` | 直接 `ElasticNet` 停止准则：`"coef_delta"`（默认）或 `"kkt"`（在 FISTA/FISTA-BB/坐标下降上执行精确 KKT 检查并记录 `converged_`；对 `solver="admm"` 等不支持求解器抛出 `ValueError`） |
 | `device` | `"auto"` | `"auto"`、`"cpu"`、`"cuda"`（CuPy）或 `"torch"` |
 | `n_jobs` | `None` | 适用 CPU 路径的并行度 |
 | `solver` | `"fista"` | 与后端无关的直接拟合优化方法 |
@@ -174,8 +176,8 @@ CPU FISTA/坐标下降和 GPU FISTA 检查系数变化，ADMM 检查原始/对�
 | `compute_inference` | `False` | 计算拟合后系数推断 |
 | `inference_method` | `"debiased"` | `"debiased"`、`"post_selection_ols"` 或 `"bootstrap"`；`cpu_ols` / `gpu_ols` 暂时作为弃用别名接受 |
 | `nodewise_alpha` | `None` | 纠偏推断中逐节点 Lasso 的惩罚强度；可显式指定正数；省略时，根据标准化后的设计矩阵自动确定 |
-| `cov_type` | `"nonrobust"` | 适用方法中的协方差约定 |
-| `hac_maxlags` | `None` | 支持 HAC 时使用的滞后阶数 |
+| `cov_type` | `"nonrobust"` | 协方差约定：`debiased` 与 `bootstrap` 仅支持 `"nonrobust"`（请求 HC/HAC 抛出 `NotImplementedError`）；`post_selection_ols` 支持 `nonrobust`、HC0–HC3 与 HAC |
+| `hac_maxlags` | `None` | `post_selection_ols` 的非负 HAC 滞后阶数；与 `debiased` 组合时抛出 `NotImplementedError` |
 
 公开接口不单独提供 `backend`、`warm_start` 或 `random_state` 构造参数。计算后端由 `device` 控制；可通过 `fit(initial_coef=...)` 提供初始系数，但需注意前面说明的重复拟合限制。
 
@@ -196,8 +198,8 @@ Lasso”指依次把每一列特征当作临时响应，用其余特征预测它
 | `compute_inference` | `False` | 启用拟合后系数推断 |
 | `inference_method` | `"debiased"` | `"debiased"`、`"post_selection_ols"` 或 `"bootstrap"` |
 | `nodewise_alpha` | `None` | `debiased` 的逐节点精度矩阵调参；可显式指定正数；省略时，根据标准化后的设计矩阵自动确定 |
-| `cov_type` | `"nonrobust"` | 在相应推断方法中使用的协方差约定 |
-| `hac_maxlags` | `None` | 所选方法支持 HAC 时使用的滞后阶数 |
+| `cov_type` | `"nonrobust"` | 协方差约定：`debiased` 与 `bootstrap` 仅支持 `"nonrobust"`（请求 HC/HAC 抛出 `NotImplementedError`）；`post_selection_ols` 支持 `nonrobust`、HC0–HC3 与 HAC |
+| `hac_maxlags` | `None` | `post_selection_ols` 的非负 HAC 滞后阶数；与 `debiased` 组合时抛出 `NotImplementedError` |
 
 `nodewise_alpha` 与主模型 `alpha` 完全不同：它只影响纠偏推断中的近似精度矩阵，不改变惩罚预测拟合。省略时，statgpu 对已经完成中心化/加权处理的工作设计矩阵进行标准化，并采用
 
@@ -231,7 +233,7 @@ $$
 \widehat V_{\mathrm{db}}=\frac{\hat\sigma^2}{n}M\widehat\Sigma M^\top.
 $$
 
-实现以工作残差平方和除以 $\max(n-s,1)$ 估计 $\hat\sigma^2$，s 为非零惩罚斜率数。标准误为协方差对角元平方根，z 统计量与正态参考 95% 区间使用纠偏斜率。这是模型式构造：当前 `cov_type="hc0"` 至 `"hc3"` 或 `"hac"` 不会替换这套协方差，不能解释为稳健纠偏推断。[方法与协方差表](../../reference/linear-model-api.md#covariance-and-inference-behavior)区分了 `debiased`、`post_selection_ols`、`bootstrap` 的行为。
+实现以工作残差平方和除以 $\max(n-s,1)$ 估计 $\hat\sigma^2$，s 为非零惩罚斜率数。标准误为协方差对角元平方根，z 统计量与正态参考 95% 区间使用纠偏斜率。这是模型式（`cov_type="nonrobust"`）构造：对 `debiased` 推断请求 `cov_type="hc0"` 至 `"hc3"`、`"hac"` 或非 `None` 的 `hac_maxlags` 会明确抛出 `NotImplementedError`。[方法与协方差表](../../reference/linear-model-api.md#covariance-and-inference-behavior)区分了 `debiased`、`post_selection_ols`、`bootstrap` 的行为。
 
 ### 尝试显式逐节点调参
 
@@ -315,6 +317,7 @@ print("Weighted training R2:", round(weighted_r2, 3))
 | `coef_` | 用于预测的惩罚拟合系数 |
 | `intercept_` | 用于预测的惩罚拟合截距 |
 | `n_iter_` | 实际执行的迭代次数；达到预算上限不代表已收敛 |
+| `converged_` | 直接 FISTA/FISTA-BB/坐标下降拟合公布的布尔收敛标记（满足所选 `stopping` 准则为 `True`，耗尽 `max_iter` 为 `False`）；不公布该标记的求解器无此属性 |
 | `nodewise_alpha_` | 多特征 `debiased` 推断成功后解析出的逐节点调参值；其他情况为 `None` |
 | `_params` | 推断成功时用于报告的参数向量；`debiased` 下包含相互一致的纠偏截距与纠偏斜率；`post_selection_ols` 下保存按完整参数布局嵌入的活跃集 OLS/WLS 重拟合结果 |
 | `_inference_result` | 结构化推断结果，以及数值后端和逐节点调参的元数据 |

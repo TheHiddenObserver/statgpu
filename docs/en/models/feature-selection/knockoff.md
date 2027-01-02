@@ -1,7 +1,7 @@
 # Knockoff Feature Selection
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-31  
 > This page: Principles and method choice  
 > Switch: [Chinese](../../../cn/models/feature-selection/knockoff.md)
 
@@ -80,10 +80,10 @@ repair invalid pairs or incorrect threshold counting.
 ## Plan the target rate before selection
 
 Choose q, the hypothesis family, the statistic and any Lasso computational
-profile before inspecting discoveries. Before every filter call or selector
-fit, check `np.isfinite(q) and 0 < q < 1`. The current implementation misses
-`q=np.nan` under both threshold rules and can return an invalid empty selection
-with `threshold=inf` and `estimated_fdr=0.0`. Reject nonfinite q yourself.
+profile before inspecting discoveries. `q` must satisfy
+`np.isfinite(q) and 0 < q < 1`: all knockoff filters and selectors reject
+`q=np.nan`, infinities, booleans, and out-of-range targets with `ValueError`
+before construction or statistic computation under both threshold rules.
 
 For knockoff+, the smallest possible ratio is 1/p. With q=0.20, at least five
 positive discoveries are needed at an eligible threshold; p=20 makes a nonempty

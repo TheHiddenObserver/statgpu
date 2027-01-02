@@ -121,6 +121,7 @@ jobs:
             dev/tests/test_unsupervised_umap.py \
             dev/tests/test_inference_resampling.py \
             dev/tests/test_p1_batch1_correctness.py \
+            dev/tests/test_p1_batch2_correctness.py \
             dev/tests/test_core_contracts.py \
             dev/tests/test_repository_review_regressions.py \
             dev/tests/test_repository_review_batch2.py \

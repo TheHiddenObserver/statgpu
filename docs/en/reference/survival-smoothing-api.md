@@ -1,7 +1,7 @@
 # Survival and smoothing API reference
 
 > Language: English  
-> Last updated: 2026-12-30<br>
+> Last updated: 2026-12-31<br>
 > Switch: [Chinese](../../cn/reference/survival-smoothing-api.md)
 
 Use this page to look up a call after the [CoxPH](../models/coxph.md), [GAM](../models/nonparametric/semiparametric.md), or [nonparametric](../models/nonparametric/nonparametric.md) walkthrough. Signatures below include public arguments and defaults; `*` starts keyword-only arguments. Shape notation: `n` training rows, `p` features, `q` query rows, `r` response columns. Fitted methods require a successful fit. Generic [parameter management](estimator-api.md#parameter-management) and [inference helpers](estimator-api.md#inference-helpers) are documented separately. Generic resampling helpers do not automatically supply model-valid survival inference or GAM confidence bands. Floating-point model calculations on this page use float64 rather than preserving a float32 input dtype; backend-native numeric predictions still have the fitted array-library type.
@@ -194,7 +194,7 @@ GAM(n_splines=20, degree=3, lam=None, penalty_order=2, knot_method='quantile', g
 
 <!-- signature: GAM.fit -->
 ```text
-GAM.fit(X, y=None, **fit_params)
+GAM.fit(X, y=None, sample_weight=None)
 ```
 
 <!-- signature: GAM.predict -->
@@ -208,7 +208,7 @@ GAM.summary()
 ```
 
 
-- `fit`: finite numeric `(n,p)` or single-feature `(n,)` `X`; one finite response per row. A one-column `y` is flattened. `y=None` is not a usable missing-target fit. Returns `self`. Only `X` and `y` are used: additional `fit_params`, including `sample_weight`, are currently ignored and do not enable weighted fitting. Do not pass them.
+- `fit`: finite numeric `(n,p)` or single-feature `(n,)` `X`; one finite response per row. A one-column `y` is flattened. `y=None` raises `ValueError`. Returns `self`. Only unweighted fitting is supported: passing a non-`None` `sample_weight` raises `NotImplementedError` (finite-input checks still reject non-finite weights with `ValueError`), and unknown keyword arguments raise `TypeError`.
 - `predict`: `(q,p)`, or a vector interpreted according to fitted feature count (including a length-`p` single-row query vector across NumPy, CuPy, and Torch); returns a NumPy `(q,)` even after GPU fitting. Reuses knots, boundaries, and centering. It does not offer reliable extrapolation.
 - `summary`: prints and returns a dictionary with `n_features`, `n_splines_per_feature`, `spline_degree`, `penalty_order`, `smoothing_parameter`, `effective_df`, `intercept`, and, only after automatic selection, `gcv_score`.
 - Fitted fields: backend-native `coef_` of length `1+sum(n_basis_j)` and per-feature `knots_`; scalar `intercept_`, `edf_`, `lam_`; `gcv_score_` is a float for automatic selection and `None` for fixed lambda; `n_features_` is an integer. Coefficients describe centered basis functions, not raw-feature slopes.
@@ -390,7 +390,7 @@ KDEBootstrapResult.to_dict()
 ```
 
 
-Shared `samples`, `points`, `bandwidth`, `weights`, `kernel`, and `backend` have the KDE meanings. Use a finite `confidence_level` strictly between 0 and 1; do not pass NaN. `n_resamples` is a positive integer; it is validated even on the normal path. `random_state` seeds bootstrap sampling. `bootstrap_method="percentile"` is required even when `method="normal"`, although no bootstrap is run then. `batch_size` controls density evaluation; a NumPy bootstrap fast path may evaluate all queries together.
+Shared `samples`, `points`, `bandwidth`, `weights`, `kernel`, and `backend` have the KDE meanings. Use a finite `confidence_level` strictly between 0 and 1; non-finite values (including NaN), booleans, or out-of-range values raise `ValueError` before fitting or resampling. `n_resamples` is a positive integer; it is validated even on the normal path. `random_state` seeds bootstrap sampling. `bootstrap_method="percentile"` is required even when `method="normal"`, although no bootstrap is run then. `batch_size` controls density evaluation; a NumPy bootstrap fast path may evaluate all queries together.
 
 - `kde_confidence_interval(method="normal")`: only 1D Gaussian KDE; the fitted covariance determines the absolute width. It returns an asymptotic, pointwise, zero-lower-clipped normal interval. The result has `n_resamples=0` and `bootstrap_samples=None`, even if `return_bootstrap_samples=True`.
 - `kde_confidence_interval(method="bootstrap", bootstrap_method="percentile")`: percentile resampling; no other bootstrap method is supported.

@@ -37,9 +37,12 @@ class ElasticNet(_PenalizedLinearRegression):
     tol : float, default=1e-4
         Positive convergence tolerance.
     stopping : {'coef_delta', 'kkt'}, default='coef_delta'
-        Stored request; currently ignored by direct Gaussian stopping checks.
-        FISTA/coordinate descent use coefficient movement and ADMM uses
-        primal/dual residuals. Selecting kkt does not certify optimality.
+        Convergence criterion for direct sparse Gaussian FISTA and coordinate
+        descent. ``'coef_delta'`` checks L1 coefficient movement; ``'kkt'``
+        checks the maximum subgradient KKT residual against ``tol``, records
+        ``converged_``, and emits ``ConvergenceWarning`` if ``max_iter`` is
+        exhausted before KKT convergence. Incompatible solver combinations
+        (such as ``solver='admm'`` with ``stopping='kkt'``) raise ``ValueError``.
     device : str or Device, default='auto'
         'cpu', 'cuda' (CuPy), 'torch' (Torch CUDA), or automatic selection.
     n_jobs : int or None, default=None
@@ -60,10 +63,12 @@ class ElasticNet(_PenalizedLinearRegression):
         'debiased', 'post_selection_ols', or 'bootstrap'; 'auto' resolves to
         debiased. Deprecated cpu_ols/gpu_ols aliases mean post_selection_ols.
     cov_type : str, default='nonrobust'
-        Covariance choice for post-selection OLS. Debiased currently ignores
-        HC/HAC choices; bootstrap only accepts nonrobust.
+        Covariance choice for post-selection OLS. Debiased inference and
+        bootstrap currently accept ``'nonrobust'`` only and reject HC/HAC
+        requests with ``NotImplementedError``.
     hac_maxlags : int or None, default=None
-        Nonnegative HAC lag for supported post-selection OLS inference.
+        Nonnegative HAC lag for supported post-selection OLS inference;
+        rejected when non-None for debiased inference.
     nodewise_alpha : float or None, keyword-only, default=None
         Positive design-side precision tuning for debiased inference, or an
         automatic rule. Does not change penalized prediction coefficients.

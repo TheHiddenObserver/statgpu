@@ -130,9 +130,10 @@ class LassoCV(CVEstimatorBase):
     tol : float, default=0.0001
         Convergence tolerance for CV solves and final fitting.
     stopping : str, default='coef_delta'
-        Final-refit request only; current direct Gaussian stopping does not
-        honor the kkt setting. It does not select the CV path stopping
-        check.
+        Final-refit convergence criterion ('coef_delta' or 'kkt') forwarded
+        to the final direct Lasso fit; it does not change the CV path stopping
+        check. ``stopping='kkt'`` requires a compatible direct solver
+        ('auto', 'fista', 'fista_bb', or 'coordinate_descent').
     solver : str, default='fista'
         Final full-data Lasso solver; does not choose the CV solver.
     cpu_solver : str or None, default=None
@@ -153,8 +154,9 @@ class LassoCV(CVEstimatorBase):
         Optional compatible final-refit Lipschitz bound; not a CV-path
         control.
     admm_rho : float, default=1.0
-        Forwarded to final Lasso; currently ignored by unified ADMM, which
-        starts at rho=1.0.
+        Finite positive initial ADMM penalty parameter forwarded to the final
+        Lasso fit when ``solver='admm'``. The direct squared-error Cholesky
+        solve keeps rho fixed at this value.
     gpu_memory_cleanup : bool, default=False
         Request best-effort GPU cache cleanup for final fitting.
     random_state : int or None, default=None
@@ -201,6 +203,12 @@ class LassoCV(CVEstimatorBase):
         Final intercept, or zero when omitted.
     n_iter_ : int
         Final estimator iteration count.
+    converged_ : bool
+        Published when the final direct Lasso estimator reports convergence
+        (for direct FISTA/FISTA-BB/coordinate descent refits; ``True`` when the
+        configured ``stopping`` criterion was met, ``False`` if ``max_iter``
+        was exhausted). Absent for final solvers that do not publish
+        ``converged_``.
     estimator_ : object
         Fitted direct estimator; read its supported inference outputs here.
     mse_path_ : numpy.ndarray
@@ -268,8 +276,10 @@ class LassoCV(CVEstimatorBase):
         # Preserve the public spelling for get_params()/clone. The installed
         # compatibility layer owns the private runtime normalization.
         self.inference_method = str(inference_method)
+        from statgpu.solvers._admm import _validate_admm_rho
+
         self.lipschitz_L = lipschitz_L
-        self.admm_rho = float(admm_rho)
+        self.admm_rho = _validate_admm_rho(admm_rho, name="admm_rho")
         self.gpu_memory_cleanup = bool(gpu_memory_cleanup)
         self.gpu_cv_mixed_precision = bool(gpu_cv_mixed_precision)
 
@@ -297,6 +307,7 @@ class LassoCV(CVEstimatorBase):
         self.coef_ = None
         self.intercept_ = None
         self.n_iter_ = None
+        self.__dict__.pop("converged_", None)
         self.estimator_ = None
         self.cv_solver_ = None
         for attr in (
@@ -463,7 +474,70 @@ class LassoCV(CVEstimatorBase):
         from statgpu.linear_model.wrappers._lasso import _select_lasso_alpha_cv, Lasso
 
         self._reset_cv_fit_state()
+        from statgpu.solvers._admm import _validate_admm_rho
+
+        _raw_stop = getattr(self, "stopping", getattr(self, "_stopping", "coef_delta"))
+        _stop = str(_raw_stop).strip().lower()
+        if _stop not in ("coef_delta", "kkt"):
+            raise ValueError(
+                f"stopping must be 'coef_delta' or 'kkt' for LassoCV final refit, "
+                f"got {_raw_stop!r}."
+            )
+        _raw_solver = getattr(self, "solver", getattr(self, "_solver", "fista"))
+        _final_solver = str(_raw_solver).strip().lower()
+        _allowed_final_solvers = (
+            "auto",
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+            "admm",
+        )
+        if _final_solver not in _allowed_final_solvers:
+            raise ValueError(
+                f"Unsupported LassoCV final solver {_raw_solver!r}; "
+                f"expected one of {_allowed_final_solvers}."
+            )
+        if _stop == "kkt" and _final_solver not in (
+            "auto",
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+        ):
+            raise ValueError(
+                f"stopping='kkt' is not supported for LassoCV final solver="
+                f"{_final_solver!r}; use solver in "
+                f"{{'auto', 'fista', 'fista_bb', 'coordinate_descent'}}."
+            )
+        _admm_rho_val = _validate_admm_rho(
+            getattr(self, "admm_rho", getattr(self, "_admm_rho", 1.0)),
+            name="admm_rho",
+        )
+        _raw_max_iter = getattr(self, "max_iter", getattr(self, "_max_iter", 1000))
+        if (
+            isinstance(_raw_max_iter, (bool, np.bool_))
+            or not isinstance(_raw_max_iter, (int, np.integer))
+            or int(_raw_max_iter) < 0
+        ):
+            raise ValueError(
+                f"max_iter must be a non-negative integer, got {_raw_max_iter!r}."
+            )
+        _max_iter_val = int(_raw_max_iter)
+        self._max_iter = _max_iter_val
+
+        _raw_lipschitz = getattr(self, "lipschitz_L", getattr(self, "_lipschitz_L", None))
+        if _raw_lipschitz is not None:
+            _validate_admm_rho(_raw_lipschitz, name="lipschitz_L")
         device_name = self._get_compute_device().value
+        if (
+            _final_solver == "coordinate_descent"
+            and self._device != Device.AUTO
+            and device_name != "cpu"
+        ):
+            raise ValueError(
+                f"solver='coordinate_descent' is CPU-only and not supported on "
+                f"explicit device='{device_name}'; use solver='fista', 'fista_bb', "
+                f"'admm', or 'auto'."
+            )
         effective_cv_solver = self._resolve_cv_solver(device_name)
         X_cv, y_cv, sample_weight_cv = self._prepare_cv_inputs_for_resolved_device(
             X,
@@ -512,16 +586,16 @@ class LassoCV(CVEstimatorBase):
         estimator = Lasso(
             alpha=selected_alpha,
             fit_intercept=self._fit_intercept,
-            max_iter=self._max_iter,
+            max_iter=_max_iter_val,
             tol=self._tol,
-            stopping=self._stopping,
+            stopping=_stop,
             inference_method=self._inference_method,
             device=self._device,
             n_jobs=self.n_jobs,
             compute_inference=self._compute_inference_enabled,
-            solver=self._solver,
-            lipschitz_L=self.lipschitz_L,
-            admm_rho=self._admm_rho,
+            solver=_final_solver,
+            lipschitz_L=_raw_lipschitz,
+            admm_rho=_admm_rho_val,
             gpu_memory_cleanup=self._gpu_memory_cleanup,
         )
         estimator.fit(X, y, sample_weight=sample_weight)
@@ -536,6 +610,10 @@ class LassoCV(CVEstimatorBase):
         self.coef_ = np.asarray(estimator.coef_)
         self.intercept_ = estimator.intercept_
         self.n_iter_ = getattr(estimator, 'n_iter_', None)
+        if hasattr(estimator, 'converged_'):
+            self.converged_ = bool(estimator.converged_)
+        else:
+            self.__dict__.pop("converged_", None)
         self.cv_solver_ = effective_cv_solver
 
         inference_result = getattr(estimator, "_inference_result", None)

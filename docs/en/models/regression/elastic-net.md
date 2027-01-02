@@ -1,7 +1,7 @@
 # Elastic Net
 
 > Language: English  
-> Last updated: 2026-10-13<br>
+> Last updated: 2026-12-31<br>
 > This page: Model documentation  
 > Language switch: [Chinese](../../../cn/models/regression/elastic-net.md)
 
@@ -148,17 +148,20 @@ beta = soft_threshold(beta_tilde, alpha * l1_ratio * step) / (
 )
 ```
 
-### Convergence checks and the stopping limitation
+<a id="convergence-checks-and-the-stopping-limitation"></a>
 
-The current direct Gaussian fit stores `stopping="coef_delta"` or `"kkt"` but
-ignores that choice. CPU FISTA and coordinate descent, and GPU FISTA, check
-coefficient movement; ADMM uses primal/dual residuals. Setting `stopping="kkt"`
-does not request an effective KKT check or certify optimality. Ill-scaled
-features can stop moving while the KKT residual is still large. Scale features
-using training data, compare tighter tolerances/budgets, and independently check
-the objective or KKT residual when numerical accuracy matters. The separate
-Lasso CV/path helper's stopping logic does not establish direct/final-refit
-certification. Numerical optimality is separate from statistical validity.
+### Convergence checks and the stopping option
+
+Direct `ElasticNet` fits honor both `stopping="coef_delta"` (default) and
+`stopping="kkt"` across CPU FISTA, CPU coordinate descent, and GPU FISTA (for
+all `l1_ratio` in `[0, 1]`). Under `stopping="kkt"`, the solver checks the
+exact Elastic Net KKT subgradient residual against `tol`, sets `converged_`
+(`True` when satisfied, `False` when `max_iter` is reached first), and emits
+`ConvergenceWarning` on budget exhaustion. Unsupported solvers (such as
+`solver="admm"`) reject `stopping="kkt"` with `ValueError`. Ill-scaled
+features can still slow proximal convergence: scale features using training data,
+inspect `converged_`, and check numerical optimality separately from statistical
+validity. The separate Lasso CV/path helper has its own stopping logic.
 
 ## Parameters
 
@@ -169,7 +172,7 @@ certification. Numerical optimality is separate from statistical validity.
 | `fit_intercept` | `True` | Fit an unpenalized intercept |
 | `max_iter` | `1000` | Maximum solver iterations |
 | `tol` | `1e-4` | Convergence tolerance |
-| `stopping` | `"coef_delta"` | Stored `coef_delta` / `kkt` request; currently ignored by direct Gaussian stopping checks (see above). |
+| `stopping` | `"coef_delta"` | Direct `ElasticNet` stopping rule: `"coef_delta"` (default) or `"kkt"` (exact KKT check on FISTA/FISTA-BB/CD, setting `converged_`; raises `ValueError` for unsupported solvers such as `solver="admm"`). |
 | `device` | `"auto"` | `"auto"`, `"cpu"`, `"cuda"` (CuPy), or `"torch"` |
 | `n_jobs` | `None` | CPU parallelism where supported |
 | `solver` | `"fista"` | Backend-neutral direct-fit optimization method |
@@ -179,8 +182,8 @@ certification. Numerical optimality is separate from statistical validity.
 | `compute_inference` | `False` | Compute post-fit coefficient inference |
 | `inference_method` | `"debiased"` | `"debiased"`, `"post_selection_ols"`, or `"bootstrap"`; deprecated `cpu_ols`/`gpu_ols` aliases remain temporarily accepted |
 | `nodewise_alpha` | `None` | Node-wise Lasso penalty for `debiased` inference. Explicit positive values override the standardized design-side automatic rule. |
-| `cov_type` | `"nonrobust"` | Covariance convention where applicable |
-| `hac_maxlags` | `None` | HAC lag count where supported |
+| `cov_type` | `"nonrobust"` | Covariance convention: `debiased` and `bootstrap` require `"nonrobust"` (HC/HAC raises `NotImplementedError`); `post_selection_ols` supports `nonrobust`, HC0–HC3, and HAC |
+| `hac_maxlags` | `None` | Nonnegative HAC lag count for `post_selection_ols`; raises `NotImplementedError` when passed to `debiased` inference |
 
 The public wrapper does not accept separate `backend`, `warm_start`, or `random_state` constructor parameters. Backend selection is controlled by `device`; starting coefficients can be supplied through `fit(initial_coef=...)`, subject to the reuse limitation described above.
 
@@ -205,8 +208,8 @@ high-dimensional inference assumptions.
 | `compute_inference` | `False` | Enable post-fit coefficient inference |
 | `inference_method` | `"debiased"` | `"debiased"`, `"post_selection_ols"`, or `"bootstrap"` |
 | `nodewise_alpha` | `None` | Node-wise precision tuning for `debiased`; explicit positive scalar or standardized design-side automatic rule |
-| `cov_type` | `"nonrobust"` | Covariance convention where applicable |
-| `hac_maxlags` | `None` | HAC lag count where the selected inference method supports HAC |
+| `cov_type` | `"nonrobust"` | Covariance convention: `debiased` and `bootstrap` require `"nonrobust"` (HC/HAC raises `NotImplementedError`); `post_selection_ols` supports `nonrobust`, HC0–HC3, and HAC |
+| `hac_maxlags` | `None` | Nonnegative HAC lag count for `post_selection_ols`; raises `NotImplementedError` with `debiased` inference |
 
 `nodewise_alpha` is separate from the main Elastic Net `alpha`: it never changes the penalized prediction fit. When omitted, statgpu standardizes the already centered/weighted working design and uses
 
@@ -240,7 +243,7 @@ $$
 \widehat V_{\mathrm{db}}=\frac{\hat\sigma^2}{n}M\widehat\Sigma M^\top.
 $$
 
-The implementation estimates $\hat\sigma^2$ from working residual squares divided by $\max(n-s,1)$, where s is the number of nonzero penalized slopes. SEs are square roots of the covariance diagonal; z statistics and normal-reference 95% intervals use the corrected slopes. This is a model-based construction: current `cov_type="hc0"` through `"hc3"` or `"hac"` requests do not replace its covariance and must not be interpreted as robust debiased inference. The [method–covariance table](../../reference/linear-model-api.md#covariance-and-inference-behavior) distinguishes `debiased`, `post_selection_ols`, and `bootstrap`.
+The implementation estimates $\hat\sigma^2$ from working residual squares divided by $\max(n-s,1)$, where s is the number of nonzero penalized slopes. SEs are square roots of the covariance diagonal; z statistics and normal-reference 95% intervals use the corrected slopes. This is a model-based (`cov_type="nonrobust"`) construction: requesting `cov_type="hc0"` through `"hc3"`, `"hac"`, or `hac_maxlags is not None` with `debiased` inference raises `NotImplementedError`. The [method–covariance table](../../reference/linear-model-api.md#covariance-and-inference-behavior) distinguishes `debiased`, `post_selection_ols`, and `bootstrap`.
 
 ### Try explicit node-wise tuning
 
@@ -325,6 +328,7 @@ After fitting, the following attributes are available:
 | `coef_` | Estimated penalized coefficients used for prediction |
 | `intercept_` | Penalized fitted intercept used for prediction |
 | `n_iter_` | Number of iterations performed; reaching the budget does not establish convergence |
+| `converged_` | Boolean convergence flag published by direct FISTA/FISTA-BB/coordinate-descent fits (`True` when the configured `stopping` rule was met, `False` if `max_iter` was exhausted); absent for solvers that do not publish it |
 | `nodewise_alpha_` | Resolved node-wise tuning after successful multi-feature `debiased` inference; otherwise `None` |
 | `_params` | Inference/reporting parameter vector when inference succeeds; for `debiased`, contains the coherent debiased intercept plus debiased slopes; for `post_selection_ols`, contains the active-set OLS/WLS refit embedded in the full parameter layout |
 | `_inference_result` | Structured inference result and numerical-backend / node-wise tuning metadata |

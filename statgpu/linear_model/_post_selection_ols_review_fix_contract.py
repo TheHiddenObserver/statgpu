@@ -253,6 +253,7 @@ def _finalize_weighted_debiased_result(
             "numerical_device": getattr(model, "_selected_backend_device", None),
             "reporting_backend": "numpy",
             "reporting_boundary": "post_numerical_inference",
+            "covariance_convention": "nonrobust",
         }
     )
     result = DebiasedInferenceResult(
@@ -265,6 +266,7 @@ def _finalize_weighted_debiased_result(
         pvalues=pvalues,
         conf_int=conf_int,
         distribution="normal",
+        cov_type="nonrobust",
         precision_method=getattr(base_result, "precision_method", "nodewise_lasso"),
         metadata=metadata,
         simultaneous_conf_int=getattr(model, "_conf_int_simultaneous", None),

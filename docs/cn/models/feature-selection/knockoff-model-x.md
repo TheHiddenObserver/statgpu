@@ -1,7 +1,7 @@
 # Model-X Knockoff 特征选择
 
 > 语言：中文  
-> 最后更新：2026-10-13  
+> 最后更新：2026-12-31  
 > 页面定位：Model-X 教程  
 > 切换：[English](../../../en/models/feature-selection/knockoff-model-x.md)
 
@@ -63,9 +63,9 @@ W≥T 的原变量；若没有候选阈值满足条件，则不选择任何变�
 q=0.20 要求至少五个 W 为正且达到阈值的特征。20 个特征只是让非空选择
 成为可能，并不保证一定选中变量。不要在看到结果后为了选中更多特征而改变 q。
 
-调用筛选函数或拟合选择器前，检查 `np.isfinite(q) and 0 < q < 1`。
-当前验证会漏过 `q=np.nan`，在两种阈值规则下都可能返回无效的空选择、
-`threshold=inf`、`estimated_fdr=0.0` 或全为 False 的掩码。
+全部筛选函数与选择器拟合均在构造 knockoff 或计算统计量之前强制校验
+`np.isfinite(q) and 0 < q < 1`：两种阈值规则下，`q=np.nan`、无穷大、布尔值或
+`(0, 1)` 之外的取值都会直接抛出 `ValueError`。在脚本入口处显式校验 `q` 仍然有助于尽早暴露配置错误。
 
 <a id="tied-statistic-limitation"></a>
 

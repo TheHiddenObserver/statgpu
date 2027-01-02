@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import inspect
+import math
+import warnings
+
 from statgpu.backends._torch_compile import compile_torch
 import numpy as np
 
 from statgpu._config import Device
 from statgpu.backends import get_backend, _to_numpy
+from statgpu.solvers._admm import _validate_admm_rho
+from statgpu.solvers._convergence import ConvergenceWarning
 from statgpu.solvers._utils import _nesterov_momentum, _nesterov_update
 from statgpu.backends._array_ops import _linalg_exception_is_rank_failure
 from statgpu.backends._utils import _cupy_asarray_on_device
@@ -23,6 +29,64 @@ from statgpu.penalties._categories import (
     SPARSE as _SPARSE_PENALTIES,
 )
 _SMOOTH_PENALTIES = frozenset({"l2", "none", "null", ""})
+
+
+def _external_warning_stacklevel() -> int:
+    """Return stacklevel pointing to the first frame outside statgpu."""
+    frame = inspect.currentframe()
+    level = 1
+    try:
+        while frame is not None:
+            mod_name = str(frame.f_globals.get("__name__", ""))
+            filename = str(frame.f_code.co_filename or "")
+            if (
+                mod_name == "statgpu"
+                or mod_name.startswith("statgpu.")
+                or filename == "<string>"
+            ):
+                level += 1
+                frame = frame.f_back
+            else:
+                return max(level - 1, 1)
+    finally:
+        del frame
+    return 2
+
+
+def _sparse_gaussian_kkt_violation(XtX, Xty, coef, n_eff, lam1, lam2, xp) -> float:
+    """Compute exact max-norm KKT residual for sparse Gaussian L1/ElasticNet."""
+    if int(coef.shape[0]) == 0:
+        return 0.0
+    grad = (XtX @ coef - Xty) / float(n_eff)
+    if lam2 != 0.0:
+        grad = grad + lam2 * coef
+    active = coef != 0
+    abs_grad = xp.abs(grad)
+    if getattr(xp, "__name__", "") == "torch":
+        import torch
+        zero = torch.zeros((), dtype=grad.dtype, device=grad.device)
+        viol = xp.where(
+            active,
+            xp.abs(grad + lam1 * xp.sign(coef)),
+            xp.maximum(abs_grad - lam1, zero),
+        )
+        return float(xp.max(viol).item())
+    viol = xp.where(
+        active,
+        xp.abs(grad + lam1 * xp.sign(coef)),
+        xp.maximum(abs_grad - lam1, 0.0),
+    )
+    return float(_to_numpy(xp.max(viol)))
+
+
+def _sparse_penalty_lambdas(estimator, pen):
+    """Extract effective (lam1, lam2) for L1 / ElasticNet objectives."""
+    pen_name = str(getattr(pen, "name", "")).strip().lower()
+    pen_alpha = float(getattr(pen, "alpha", estimator.alpha))
+    if pen_name in ("elasticnet", "en"):
+        pen_l1_ratio = float(getattr(pen, "l1_ratio", estimator.l1_ratio))
+        return pen_alpha * pen_l1_ratio, pen_alpha * (1.0 - pen_l1_ratio)
+    return pen_alpha, 0.0
 
 
 def _validate_sample_weight_backend(sample_weight, n_samples, backend_name):
@@ -400,6 +464,7 @@ class _PenalizedFitMixin:
         self._precomputed_gaussian_state = None
         self._native_fit_coef = None
         self._native_fit_intercept = None
+        self.__dict__.pop("converged_", None)
         self._clear_inference_state()
 
         # Resolve the actual backend before auto-selecting the solver. This
@@ -421,6 +486,64 @@ class _PenalizedFitMixin:
         )
         self._selected_solver = selected_solver
         self._selected_backend_name = backend_name
+
+        _raw_max_iter = getattr(self, "max_iter", self._max_iter)
+        if isinstance(_raw_max_iter, (bool, np.bool_)) or not isinstance(
+            _raw_max_iter, (int, np.integer)
+        ):
+            raise ValueError(
+                f"max_iter must be a non-negative integer, got {_raw_max_iter!r}."
+            )
+        _max_iter_val = int(_raw_max_iter)
+        if _max_iter_val < 0:
+            raise ValueError(
+                f"max_iter must be a non-negative integer, got {_raw_max_iter!r}."
+            )
+        self._max_iter = _max_iter_val
+
+        _raw_lipschitz = getattr(self, "lipschitz_L", getattr(self, "_lipschitz_L", None))
+        if _raw_lipschitz is not None:
+            _validate_admm_rho(_raw_lipschitz, name="lipschitz_L")
+        if hasattr(self, "admm_rho") or hasattr(self, "_admm_rho"):
+            _validate_admm_rho(
+                getattr(self, "admm_rho", getattr(self, "_admm_rho", 1.0)),
+                name="admm_rho",
+            )
+
+        _raw_stopping = getattr(self, "stopping", getattr(self, "_stopping", "coef_delta"))
+        _stopping_req = str(_raw_stopping).strip().lower()
+        _pen_name_stop = str(getattr(self._penalty, "name", self.penalty)).strip().lower()
+        _loss_name_stop = str(
+            getattr(self._loss, "name", "") if hasattr(self, "_loss") else self.loss
+        ).strip().lower()
+        _is_sparse_gaussian = (
+            _loss_name_stop == "squared_error"
+            and _pen_name_stop in ("l1", "elasticnet", "en")
+        )
+        _supports_kkt = _is_sparse_gaussian and selected_solver in (
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+        )
+        if _stopping_req == "kkt":
+            if not _supports_kkt:
+                raise ValueError(
+                    f"stopping='kkt' is supported only for direct sparse Gaussian "
+                    f"L1/ElasticNet fits with solver in {{'fista', 'fista_bb', 'coordinate_descent'}}; "
+                    f"got loss={_loss_name_stop!r}, penalty={_pen_name_stop!r}, "
+                    f"solver={selected_solver!r}."
+                )
+        else:
+            if _loss_name_stop == "cox_ph":
+                _allowed_stopping = ("coef_delta", "objective")
+            elif _supports_kkt:
+                _allowed_stopping = ("coef_delta", "kkt")
+            else:
+                _allowed_stopping = ("coef_delta",)
+            if _stopping_req not in _allowed_stopping:
+                raise ValueError(
+                    f"stopping must be one of {_allowed_stopping}, got {_raw_stopping!r}."
+                )
 
         # Convert sample_weight to target backend once (avoids CPU/CUDA mismatch)
         _sw_arr = None
@@ -587,8 +710,9 @@ class _PenalizedFitMixin:
 
     def _select_solver(self, loss, backend_name=None, X=None):
         """Auto-select solver based on loss, penalty, and backend."""
-        if self._solver != "auto":
-            return self._solver
+        solver_req = str(getattr(self, "solver", self._solver)).strip().lower()
+        if solver_req != "auto":
+            return solver_req
         return _preferred_penalized_glm_solver(
             getattr(loss, "name", self.loss),
             getattr(self._penalty, "name", self.penalty),
@@ -934,15 +1058,30 @@ class _PenalizedFitMixin:
             return
 
         # Lipschitz constant: L = lambda_max(XtX) / n
-        if self.lipschitz_L is not None:
-            L = float(self.lipschitz_L)
+        _lip_val = getattr(self, "lipschitz_L", getattr(self, "_lipschitz_L", None))
+        if _lip_val is not None:
+            L = _validate_admm_rho(_lip_val, name="lipschitz_L")
         else:
             from statgpu.backends._array_ops import _max_eigval_power
             L = _max_eigval_power(XtX) / n_eff
 
+        _stopping_mode = str(
+            getattr(self, "stopping", getattr(self, "_stopping", "coef_delta"))
+        ).strip().lower()
+        _use_kkt = _stopping_mode == "kkt" and pen.name in ("l1", "elasticnet", "en")
+        _lam1, _lam2 = _sparse_penalty_lambdas(self, pen)
+        _converged = False
+
         if L <= 0:
             self.coef_ = np.zeros(n_features)
             self.n_iter_ = 0
+            if _use_kkt:
+                kkt_viol = _sparse_gaussian_kkt_violation(
+                    XtX, Xty, self.coef_, n_eff, _lam1, _lam2, np
+                )
+                _converged = math.isfinite(kkt_viol) and kkt_viol <= self._tol
+            else:
+                _converged = True
         else:
             step = 1.0 / L
 
@@ -957,6 +1096,13 @@ class _PenalizedFitMixin:
                     coef = np.zeros(n_features)
                 y_k = coef.copy()
                 t_k = 1.0
+                self.n_iter_ = 0
+
+                if self._max_iter == 0 and _use_kkt:
+                    kkt_viol = _sparse_gaussian_kkt_violation(
+                        XtX, Xty, coef, n_eff, _lam1, _lam2, np
+                    )
+                    _converged = math.isfinite(kkt_viol) and kkt_viol <= self._tol
 
                 for iteration in range(self._max_iter):
                     coef_old = coef.copy()
@@ -974,16 +1120,25 @@ class _PenalizedFitMixin:
 
                     self.n_iter_ = iteration + 1
 
-                    if np.sum(np.abs(coef - coef_old)) < self._tol:
+                    if _use_kkt:
+                        kkt_viol = _sparse_gaussian_kkt_violation(
+                            XtX, Xty, coef, n_eff, _lam1, _lam2, np
+                        )
+                        if math.isfinite(kkt_viol) and kkt_viol <= self._tol:
+                            _converged = True
+                            break
+                    elif np.sum(np.abs(coef - coef_old)) < self._tol:
+                        _converged = True
                         break
 
-            else:
+            elif solver_name == "coordinate_descent":
                 # Coordinate descent (for L1-type penalties)
                 X_sq_norms = np.diag(XtX)
                 if hasattr(self, '_init_coef') and self._init_coef is not None:
                     coef = np.asarray(self._init_coef, dtype=np.float64).copy()
                 else:
                     coef = np.zeros(n_features)
+                self.n_iter_ = 0
 
                 # Precompute per-coordinate thresholds for adaptive penalties.
                 # The penalty object stores mean-normalized weights (w = pf / mean(pf))
@@ -1014,6 +1169,12 @@ class _PenalizedFitMixin:
                     _XtX_blocks = []
                     for g_idx in _g_indices:
                         _XtX_blocks.append(XtX[np.ix_(g_idx, g_idx)])
+
+                if self._max_iter == 0 and _use_kkt:
+                    kkt_viol = _sparse_gaussian_kkt_violation(
+                        XtX, Xty, coef, n_eff, _lam1, _lam2, np
+                    )
+                    _converged = math.isfinite(kkt_viol) and kkt_viol <= self._tol
 
                 for iteration in range(self._max_iter):
                     coef_old = coef.copy()
@@ -1050,18 +1211,18 @@ class _PenalizedFitMixin:
                                     coef[j] = 0.0
                             elif pen.name == "l1":
                                 # Soft thresholding
-                                thresh = self.alpha * n_eff
+                                thresh = _lam1 * n_eff
                                 if X_sq_norms[j] > 1e-10:
                                     coef[j] = np.sign(rho_j) * np.maximum(np.abs(rho_j) - thresh, 0) / X_sq_norms[j]
                                 else:
                                     coef[j] = 0.0
-                            elif pen.name == "elasticnet":
+                            elif pen.name in ("elasticnet", "en"):
                                 # Elastic net CD matching both sklearn and R glmnet:
                                 # beta_j = S(rho_j, alpha*l1_ratio*n) / (X_j'X_j + alpha*(1-l1_ratio)*n)
-                                thresh = self.alpha * self.l1_ratio * n_eff
+                                thresh = _lam1 * n_eff
                                 if X_sq_norms[j] > 1e-10:
                                     st = np.sign(rho_j) * np.maximum(np.abs(rho_j) - thresh, 0)
-                                    coef[j] = st / (X_sq_norms[j] + self.alpha * (1 - self.l1_ratio) * n_eff)
+                                    coef[j] = st / (X_sq_norms[j] + _lam2 * n_eff)
                                 else:
                                     coef[j] = 0.0
                             elif pen.name == "scad":
@@ -1106,8 +1267,28 @@ class _PenalizedFitMixin:
 
                     self.n_iter_ = iteration + 1
 
-                    if np.sum(np.abs(coef - coef_old)) < self._tol:
+                    if _use_kkt:
+                        kkt_viol = _sparse_gaussian_kkt_violation(
+                            XtX, Xty, coef, n_eff, _lam1, _lam2, np
+                        )
+                        if math.isfinite(kkt_viol) and kkt_viol <= self._tol:
+                            _converged = True
+                            break
+                    elif np.sum(np.abs(coef - coef_old)) < self._tol:
+                        _converged = True
                         break
+            else:
+                raise ValueError(f"Unsupported solver: {solver_name}")
+
+        if pen.name in ("l1", "elasticnet", "en"):
+            self.converged_ = bool(_converged)
+        if _use_kkt and not _converged:
+            warnings.warn(
+                f"{type(self).__name__} did not satisfy KKT stopping tolerance "
+                f"tol={self._tol} within max_iter={self._max_iter} iterations.",
+                ConvergenceWarning,
+                stacklevel=_external_warning_stacklevel(),
+            )
 
         # Compute intercept and store results
         if L > 0:
@@ -1311,8 +1492,9 @@ class _PenalizedFitMixin:
             Xty = X_centered.T @ y_centered
 
         # Lipschitz constant: L = lambda_max(XtX) / n
-        if self.lipschitz_L is not None:
-            L = float(self.lipschitz_L)
+        _lip_val = getattr(self, "lipschitz_L", getattr(self, "_lipschitz_L", None))
+        if _lip_val is not None:
+            L = _validate_admm_rho(_lip_val, name="lipschitz_L")
         else:
             if n_features < 1000:
                 L = float(xp.linalg.eigvalsh(XtX)[-1]) / n_samples
@@ -1327,19 +1509,29 @@ class _PenalizedFitMixin:
                     v = v_new / v_norm
                 L = float(_to_numpy(v @ (XtX @ v))) / n_samples
 
+        _stopping_mode = str(
+            getattr(self, "stopping", getattr(self, "_stopping", "coef_delta"))
+        ).strip().lower()
+        _use_kkt = _stopping_mode == "kkt"
+        _lam1, _lam2 = _sparse_penalty_lambdas(self, self._penalty)
+        _converged = False
+
         if L <= 0:
             coef = xp_zeros(n_features, X.dtype, xp, ref_arr=X)
             self.n_iter_ = 0
+            if _use_kkt:
+                kkt_viol = _sparse_gaussian_kkt_violation(
+                    XtX, Xty, coef, n_samples, _lam1, _lam2, xp
+                )
+                _converged = math.isfinite(kkt_viol) and kkt_viol <= self._tol
+            else:
+                _converged = True
         elif solver_name in ("fista_bb", "fista"):
             step = 1.0 / L
             step_over_n = step / n_samples
             step_over_n_Xty = step_over_n * Xty
-            if self._penalty.name in ("elasticnet", "en"):
-                thresh = self.alpha * self._penalty.l1_ratio * step
-                l2_scale = 1.0 + self.alpha * (1.0 - self._penalty.l1_ratio) * step
-            else:
-                thresh = self.alpha * step
-                l2_scale = 1.0
+            thresh = _lam1 * step
+            l2_scale = 1.0 + _lam2 * step
             _use_l2 = abs(l2_scale - 1.0) > 1e-12
 
             if hasattr(self, '_init_coef') and self._init_coef is not None:
@@ -1349,6 +1541,7 @@ class _PenalizedFitMixin:
             y_k = xp_copy(coef)
             t_k = 1.0
             beta = 0.0
+            self.n_iter_ = 0
 
             # Build fused element-wise kernel (backend-specific JIT)
             _fused_step = None
@@ -1412,6 +1605,12 @@ class _PenalizedFitMixin:
                     except Exception:
                         _fused_step = None
 
+            if self._max_iter == 0 and _use_kkt:
+                kkt_viol = _sparse_gaussian_kkt_violation(
+                    XtX, Xty, coef, n_samples, _lam1, _lam2, xp
+                )
+                _converged = math.isfinite(kkt_viol) and kkt_viol <= self._tol
+
             for iteration in range(self._max_iter):
                 coef_old = xp_copy(coef)
                 xtx_y = XtX @ y_k
@@ -1443,7 +1642,17 @@ class _PenalizedFitMixin:
                 beta, t_k = _nesterov_momentum(t_k)
 
                 self.n_iter_ = iteration + 1
-                if iteration % 5 == 4 and float(_to_numpy(_abs_sum_dev(coef - coef_old))) < self._tol:
+                _check_now = (iteration % 5 == 4) or (iteration + 1 == self._max_iter)
+                if _use_kkt:
+                    if _check_now:
+                        kkt_viol = _sparse_gaussian_kkt_violation(
+                            XtX, Xty, coef, n_samples, _lam1, _lam2, xp
+                        )
+                        if math.isfinite(kkt_viol) and kkt_viol <= self._tol:
+                            _converged = True
+                            break
+                elif _check_now and float(_to_numpy(_abs_sum_dev(coef - coef_old))) < self._tol:
+                    _converged = True
                     break
         else:
             step = 1.0 / L
@@ -1453,6 +1662,13 @@ class _PenalizedFitMixin:
                 coef = xp_zeros(n_features, X.dtype, xp, ref_arr=X)
             y_k = xp_copy(coef)
             t_k = 1.0
+            self.n_iter_ = 0
+
+            if self._max_iter == 0 and _use_kkt:
+                kkt_viol = _sparse_gaussian_kkt_violation(
+                    XtX, Xty, coef, n_samples, _lam1, _lam2, xp
+                )
+                _converged = math.isfinite(kkt_viol) and kkt_viol <= self._tol
 
             for iteration in range(self._max_iter):
                 coef_old = xp_copy(coef)
@@ -1466,8 +1682,27 @@ class _PenalizedFitMixin:
                 y_k, t_k = _nesterov_update(coef, coef_old, t_k)
 
                 self.n_iter_ = iteration + 1
-                if iteration % 5 == 4 and float(_to_numpy(_abs_sum_dev(coef - coef_old))) < self._tol:
+                _check_now = (iteration % 5 == 4) or (iteration + 1 == self._max_iter)
+                if _use_kkt:
+                    if _check_now:
+                        kkt_viol = _sparse_gaussian_kkt_violation(
+                            XtX, Xty, coef, n_samples, _lam1, _lam2, xp
+                        )
+                        if math.isfinite(kkt_viol) and kkt_viol <= self._tol:
+                            _converged = True
+                            break
+                elif _check_now and float(_to_numpy(_abs_sum_dev(coef - coef_old))) < self._tol:
+                    _converged = True
                     break
+
+        self.converged_ = bool(_converged)
+        if _use_kkt and not _converged:
+            warnings.warn(
+                f"{type(self).__name__} did not satisfy KKT stopping tolerance "
+                f"tol={self._tol} within max_iter={self._max_iter} iterations.",
+                ConvergenceWarning,
+                stacklevel=_external_warning_stacklevel(),
+            )
 
         # Transfer to CPU
         coef_np = _to_numpy(coef)
@@ -2223,10 +2458,14 @@ class _PenalizedFitMixin:
                 init_coef=init, sample_weight=sample_weight,
             )
         elif solver_name == "admm":
+            _rho = _validate_admm_rho(
+                getattr(self, "admm_rho", getattr(self, "_admm_rho", 1.0)),
+                name="admm_rho",
+            )
             params, n_iter = admm_solver(
                 self._loss, pen, X_work, y_arr,
                 max_iter=self._max_iter,
-                tol=self._tol, rho=1.0, adaptive_rho=True,
+                tol=self._tol, rho=_rho, adaptive_rho=True,
                 init_coef=init, sample_weight=sample_weight,
             )
         elif solver_name == "newton":

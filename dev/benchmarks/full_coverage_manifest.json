@@ -839,7 +839,7 @@
         "dev/benchmarks/benchmark_release_refresh.py": "b768b1c7b9d8e6e3a5b9ced3aad4ef072b5602fd73e2cff26a778d6a17154865",
         "statgpu/nonparametric/kernel_methods/_kpca.py": "2b38043117fab404dfdda16b8dec38aed31685dbc18b0f176ad2d96ee931b407",
         "statgpu/nonparametric/kernel_methods/_nystroem.py": "54f97b07e55240d869de8cf0e9ce8a18787395d3af01c83f4e99be07961d5f23",
-        "statgpu/semiparametric/_gam.py": "d8cb174b9f3fabaccae0f85272e0e9f414af2a3ae27d524a752b9d02f43c5c0c"
+        "statgpu/semiparametric/_gam.py": "4dbb46d26c4b7dc3eadaaeb4f9db8ca62ee00374b69960e619f1fabd14a7972d"
       },
       "execution_evidence_contract": "dev/plans/learning_device_trace_repair.md"
     },

@@ -1,7 +1,7 @@
 # Kernel Methods
 
 > Language: English  
-> Last updated: 2026-10-13
+> Last updated: 2026-12-31
 > Switch: [Chinese](../../../cn/models/nonparametric/kernel-methods.md)
 
 Kernel methods use similarities between observations to predict responses or
@@ -302,7 +302,7 @@ above for large-sample memory costs and cross-validation overhead.
 
 ## Compare with other implementations
 
-For kernel ridge, verify the regularized linear system or compare with scikit-learn using the same kernel, alpha, data, and unweighted objective. For CV, inspect finite per-candidate MSE and verify the final refit uses the selected alpha. For Nystroem, align selected landmarks and the SVD singular-value floor before comparing normalization or features. CPU checks do not establish GPU accuracy or performance; validate those on the intended device.
+For kernel ridge, verify the regularized linear system or compare with scikit-learn using the same kernel, alpha, data, sample_weight, and summed-loss objective. For CV, inspect finite per-candidate MSE and verify the final refit uses the selected alpha. For Nystroem, align selected landmarks and the SVD singular-value floor before comparing normalization or features. CPU checks do not establish GPU accuracy or performance; validate those on the intended device.
 
 ## FAQ
 

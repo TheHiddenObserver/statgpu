@@ -190,11 +190,15 @@ class PenalizedGeneralizedLinearModel(
     inference_method : str, default='auto'
         Resolve a supported method from loss/penalty; consult the inference matrix.
     cov_type : str, default='nonrobust'
-        Method-specific covariance; non-Gaussian smooth inference supports nonrobust/hc0/hc1.
+        Method-specific covariance; debiased sparse-Gaussian inference supports
+        nonrobust only, and non-Gaussian smooth inference supports nonrobust/hc0/hc1.
     hac_maxlags : int or None, default=None
-        HAC lag control only on paths supporting HAC.
+        HAC lag control only on paths supporting HAC; rejected when non-None
+        for debiased inference.
     stopping : str, default='coef_delta'
-        Stored convergence request; direct sparse Gaussian fits currently ignore the kkt choice.
+        Convergence criterion; direct sparse Gaussian FISTA and coordinate
+        descent honor 'coef_delta' and 'kkt' (raising ValueError for
+        incompatible solvers such as ADMM with stopping='kkt').
     lla : bool, default=True
         Enable local linear approximation for supported nonconvex penalties.
     max_lla_iters : int, default=50
@@ -571,10 +575,29 @@ class PenalizedGeneralizedLinearModel(
 
     def _validate_solver_penalty(self):
         """Validate solver/penalty combinations before backend dispatch."""
-        solver_name = self._solver
+        _valid_solvers = (
+            "auto",
+            "fista",
+            "fista_bb",
+            "coordinate_descent",
+            "admm",
+            "exact",
+            "irls",
+            "newton",
+            "lbfgs",
+        )
+        raw_solver = getattr(self, "solver", self._solver)
+        solver_name = str(raw_solver).strip().lower()
+        if solver_name not in _valid_solvers and not (
+            str(self.loss).strip().lower() == "quantile"
+            and solver_name == "proximal_irls_cd"
+        ):
+            raise ValueError(
+                f"Unsupported solver {raw_solver!r}; expected one of {_valid_solvers}."
+            )
         penalty_name = str(getattr(self._penalty, "name", self.penalty)).lower()
         non_smooth = _NONSMOOTH_PENALTIES
-        if self._solver == "exact":
+        if solver_name == "exact":
             if self.loss != "squared_error" or penalty_name != "l2":
                 raise ValueError(
                     "solver='exact' is only supported for squared-error L2/Ridge models."

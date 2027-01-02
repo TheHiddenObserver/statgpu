@@ -51,6 +51,7 @@ def _invalidate_failed_no_inference_fit(estimator) -> None:
     estimator.coef_ = None
     estimator.intercept_ = None
     estimator.n_iter_ = 0
+    estimator.__dict__.pop("converged_", None)
     estimator._params = None
     estimator._inference_precomputed = False
     estimator._precomputed_gaussian_state = None

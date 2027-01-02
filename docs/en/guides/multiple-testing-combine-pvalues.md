@@ -1,7 +1,7 @@
 # P-value adjustment and combination API
 
 > Language: English  
-> Last updated: 2026-10-15  
+> Last updated: 2026-12-31  
 > Switch: [Chinese](../../cn/guides/multiple-testing-combine-pvalues.md)
 
 Import these functions from `statgpu.inference` or `statgpu`. For choosing the hypothesis family, FWER versus FDR, formulas and dependence assumptions, start with [multiple testing](../models/testing/multiple-testing.md).
@@ -24,7 +24,7 @@ combine_pvalues(pvalues, method="fisher", weights=None, axis=None, backend="auto
 |---|---|
 | `pvalues` | Numeric finite probabilities in `[0,1]`; preserve the hypothesis order. |
 | `method` | Adjustment or combination method listed below. Names ignore surrounding whitespace and case. |
-| `alpha=0.05` | Finite level in `(0,1)` for the rejection mask. Currently NaN is not rejected and returns all-false decisions; validate computed levels first. It does not affect adjusted values. |
+| `alpha=0.05` | Finite level strictly in `(0,1)` for the rejection mask; non-finite values (including `NaN`), booleans, or values outside `(0,1)` raise `ValueError` before returning decisions. It does not affect adjusted values. |
 | `axis=None` | Treat all entries as one family/global test. An integer operates separately along that axis, including negative axis indices. |
 | `weights=None` | Combination only. Cauchy/Stouffer use equal weights by default. Supply a finite nonnegative vector matching the combination-axis length, with positive sum. One vector is reused across batches; weights are normalized internally. Fisher rejects supplied weights. |
 | `backend="auto"` | Array-library choice: `"auto"`, `"numpy"`, `"cupy"`, or `"torch"`; legacy aliases `"cpu"`, `"cuda"`, and `"gpu"` are also accepted. See [backend selection and conversion](#backend-selection-and-conversion). |

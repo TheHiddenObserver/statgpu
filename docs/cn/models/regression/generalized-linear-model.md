@@ -1,7 +1,7 @@
 # 广义线性模型与带惩罚 GLM
 
 > 语言：中文  
-> 最后更新：2026-10-17<br>
+> 最后更新：2026-12-31<br>
 > 页面定位：模型文档  
 > 切换：[英文版](../../../en/models/regression/generalized-linear-model.md)
 
@@ -143,7 +143,7 @@ $$
 | 逻辑回归/Poisson/Gamma/逆高斯/Tweedie/负二项 + L2 | Newton |
 | 非凸 SCAD/MCP | FISTA + LLA 延续路径 |
 
-若显式指定 `solver`，该请求不会因 `sample_weight` 而改变；如果对应组合不受支持，则拟合会报错。直接拟合稀疏高斯模型时，还需注意 `stopping="kkt"` 当前并不会切换停止条件，详见[直接拟合的控制参数限制](../../reference/linear-model-api.md#elasticnet)。
+若显式指定 `solver`，该请求不会因 `sample_weight` 而改变；如果对应组合不受支持，则拟合会报错。直接拟合稀疏高斯模型的 FISTA、FISTA-BB 和坐标下降求解器支持 `stopping="kkt"`（拟合后会记录 `converged_`，在迭代上限用尽仍未达标时发出 `ConvergenceWarning`，不支持的求解器、损失或惩罚组合会抛出 `ValueError`），详见[直接拟合的控制参数限制](../../reference/linear-model-api.md#elasticnet)。
 
 设备选择也遵循同样原则：显式 `device="cuda"` 使用 CuPy CUDA，显式 `device="torch"` 使用 Torch CUDA。公式解析可以在 CPU 上进行，但拟合与预测的数值计算仍使用选定的计算后端。
 

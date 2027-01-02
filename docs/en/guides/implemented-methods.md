@@ -1,6 +1,6 @@
 # Implemented Methods
 
-> Last updated: 2026-10-08  
+> Last updated: 2026-12-31  
 > Switch: [Chinese](../../cn/guides/implemented-methods.md)
 
 This page is the public inventory of models, functions, and major solver families available in statgpu. Detailed mathematics, inference scope, and compatibility rules live on the linked model and guide pages.
@@ -70,7 +70,7 @@ The fitted values are expected event counts, about `[1.458758, 1.547328, 0.77567
 | `LogisticRegressionCV` | Logistic-regression CV | NumPy, CuPy, Torch |
 | `PenalizedGLM_CV` | Unified penalized-GLM CV | NumPy, CuPy, Torch |
 | `CoxPHCV` | Cox penalty search and final refit | NumPy, CuPy, Torch |
-| `KernelRidgeCV` | Fixed-kernel alpha selection; integer folds, no sample weights | NumPy, CuPy, Torch |
+| `KernelRidgeCV` | Fixed-kernel alpha selection; integer folds, fit-time `sample_weight` | NumPy, CuPy, Torch |
 
 See [Cross-Validation](cross-validation.md) for fold, selection, refit, weight, and inference-after-selection semantics.
 

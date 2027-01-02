@@ -2091,10 +2091,13 @@ class Lasso(_PenalizedLinearRegression):
     tol : float, default=1e-4
         Solver-specific convergence tolerance.
     stopping : {'coef_delta', 'kkt'}, default='coef_delta'
-        Stored request, currently ignored by direct Gaussian stopping checks.
-        CPU FISTA/coordinate descent and GPU FISTA check coefficient movement;
-        ADMM checks primal/dual residuals. kkt does not certify optimality.
-        The separate CV/path helper does not certify the final direct refit.
+        Convergence criterion for direct sparse Gaussian FISTA and coordinate
+        descent. ``'coef_delta'`` checks L1 coefficient movement; ``'kkt'``
+        checks the maximum subgradient KKT residual against ``tol``, records
+        ``converged_``, and emits ``ConvergenceWarning`` if ``max_iter`` is
+        exhausted before KKT convergence. Incompatible solver combinations
+        (such as ``solver='admm'`` with ``stopping='kkt'``) raise ``ValueError``
+        (ADMM checks its own primal/dual residuals).
     inference_method : str, default='debiased'
         'debiased', 'post_selection_ols', or 'bootstrap'; ordinary 'auto'
         resolves to 'debiased'. With enable_simultaneous_inference=True, use
@@ -2132,9 +2135,10 @@ class Lasso(_PenalizedLinearRegression):
     lipschitz_L : float or None, default=None
         Optional gradient Lipschitz bound for compatible iterative solvers.
     admm_rho : float, default=1.0
-        Stored but currently ignored by unified ADMM, which starts with
-        rho=1.0. Adaptation depends on the solver path; the direct squared-error
-        Cholesky solve keeps rho fixed. Not an effective tuning control.
+        Finite positive initial augmented-Lagrangian penalty parameter
+        forwarded to unified ADMM (``solver='admm'``). Adaptation depends on
+        the solver path: the direct squared-error Cholesky solve keeps rho fixed
+        at this value while iterative ADMM routes adapt from it.
     gpu_memory_cleanup : bool, default=False
         Request best-effort cleanup of reclaimable GPU memory after fitting.
     nodewise_alpha : float or None, keyword-only, default=None
@@ -2149,6 +2153,11 @@ class Lasso(_PenalizedLinearRegression):
         Penalized prediction intercept, or zero without an intercept.
     n_iter_ : int
         Number of optimization iterations, not a KKT certificate.
+    converged_ : bool
+        Published by direct sparse Gaussian FISTA/FISTA-BB/coordinate descent
+        fits (``True`` when the configured ``stopping`` criterion was met,
+        ``False`` when ``max_iter`` was exhausted). Absent for solvers that do
+        not publish ``converged_``.
     nodewise_alpha_ : float or None
         Resolved multi-feature node-wise tuning; None for a one-feature fit
         or another inference method.
@@ -2250,7 +2259,9 @@ class Lasso(_PenalizedLinearRegression):
         self.simultaneous_n_bootstrap = int(simultaneous_n_bootstrap)
         self.simultaneous_random_state = simultaneous_random_state
         self.simultaneous_include_intercept = bool(simultaneous_include_intercept)
-        self.admm_rho = float(admm_rho)
+        from statgpu.solvers._admm import _validate_admm_rho
+
+        self.admm_rho = _validate_admm_rho(admm_rho, name="admm_rho")
         super().__init__(
             penalty="l1",
             alpha=alpha,

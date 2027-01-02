@@ -2,6 +2,17 @@
 
 All notable changes to statgpu are documented here, organized by release and date.
 
+## Unreleased — silent-ignore fixes and NaN/domain validation guards
+
+- Rejected unsupported HC/HAC `cov_type` and non-`None` `hac_maxlags` on sparse Gaussian `debiased` inference with `NotImplementedError` across `ElasticNet`, `PenalizedLinearRegression`, `PenalizedGeneralizedLinearModel`, and `PenalizedGLM_CV` (including pre-CV validation and runtime defense-in-depth), recorded `cov_type="nonrobust"` in `DebiasedInferenceResult`, and aligned `PenalizedLinearRegression.summary()` covariance reporting (#180).
+- Replaced `GAM.fit(X, y=None, **fit_params)` with explicit `GAM.fit(X, y=None, sample_weight=None)`, raising `NotImplementedError` for non-`None` `sample_weight` and `TypeError` for unknown keyword arguments before basis construction or state mutation (#181).
+- Implemented exact summed-loss weighted RKHS fitting (`sum_i w_i (y_i - f(x_i))^2 + alpha ||f||_H^2`) in both `KernelRidge.fit(X, y, sample_weight=None)` and `KernelRidgeCV.fit(X, y, sample_weight=None)` across NumPy, CuPy, and Torch with strict upfront weight validation, exact zero-weight exclusion, and constant-scale equivalence (#217).
+- Forwarded constructor `gamma` to chi-squared (`"chi2"` / `"chi-squared"`) kernels in both `KernelRidge` and `KernelRidgeCV` while preserving explicit constructor `gamma` precedence over `kernel_params["gamma"]` (#219).
+- Honored `stopping="kkt"` across direct sparse Gaussian CPU FISTA, CPU coordinate descent, and GPU FISTA loops in `Lasso`, `ElasticNet`, `PenalizedLinearRegression`, `PenalizedGeneralizedLinearModel`, and `LassoCV` with exact KKT residual checks, `converged_` reporting (propagated on `LassoCV`), and `ConvergenceWarning` on budget exhaustion, while rejecting unsupported `stopping` values/combinations and invalid `lipschitz_L` / negative `max_iter` with `ValueError` (#233).
+- Validated `admm_rho` as a finite strictly positive float (rejecting booleans, non-finite, and non-positive values) in `admm_solver`, `Lasso`, `LassoCV`, and unified ADMM dispatch, forwarding `admm_rho` as initial `rho` for direct and `LassoCV` final refits (#234).
+- Rejected `NaN`, infinite, boolean, and out-of-range parameters upfront with `ValueError` for KDE `confidence_level` (`kde_confidence_interval`, `kde_bootstrap_confidence_interval`) (#184), multiple-testing `alpha` (`adjust_pvalues`, `multipletests`, `BaseEstimator.adjust_pvalues`) (#210), and knockoff FDR target `q` across all 5 knockoff entrypoints and both `fdr_control` rules (#235).
+- Refreshed `statgpu/semiparametric/_gam.py` source dependency digest in `dev/benchmarks/full_coverage_manifest.json`, flipped 5 resolved strict xfails to passing, updated bilingual EN/CN docs and docstrings, and added comprehensive CPU + GPU regression coverage in `dev/tests/test_p1_batch2_correctness.py`.
+
 ## Unreleased — strict device routing, Torch shape checks, and inference correctness
 
 - Enforced strict explicit accelerator requests (`device="cuda"` -> CuPy CUDA, `device="torch"` -> Torch CUDA, rejecting conflicting `backend`/`device` pairs and unavailable accelerators instead of silently running on CPU) across `KernelRegression`, `SplineTransformer`, `_auto_backend_from_device`, and global `set_device("cuda")` via `BaseEstimator._get_backend`, while preserving native input placement under `device="auto"` and fitted-device affinity in `SplineTransformer.transform` (#231).

@@ -1,7 +1,7 @@
 # 特征选择 API 参考
 
 > 语言：中文  
-> 最后更新：2026-10-05  
+> 最后更新：2026-12-31  
 > 切换：[English](../../en/reference/feature-selection-api.md)
 
 本页覆盖 `statgpu.feature_selection` 的八个导出：`StepwiseSelector`、`stepwise_selection`、`KnockoffResult`、`knockoff_filter`、`fixed_x_knockoff_filter`、`model_x_knockoff_filter`、`KnockoffSelector`、`FixedXKnockoffSelector`。除 `KnockoffResult` 外均有顶层 `statgpu` 别名。这些选择器不继承 BaseEstimator 的 p 值/bootstrap 辅助方法。
@@ -45,7 +45,7 @@ fixed-X 函数/类只接受其签名中的共享参数子集。`modelx_*` 与采
 |---|---|---|
 | `X, y` | `required` | 有限数值 X `(n,p)` 与 y `(n,)`，行数一致。 |
 | `knockoff_type` | `"fixed_x"` | 仅统一函数/选择器：`fixed_x` 或 `model_x`。 |
-| `q` | `0.1` | `(0,1)` 内有限目标错误率；当前内部检查会漏过 NaN，调用前请自行验证。不是系数置信水平。 |
+| `q` | `0.1` | 严格位于 `(0, 1)` 内的有限实数目标错误率；`NaN`、无穷大、布尔值或越界取值均会抛出 `ValueError`。不是系数置信水平。 |
 | `method` | `"corr_diff"` | `corr_diff`、`ols_coef_diff`、`lasso_coef_diff`，比较原变量与 knockoff 变量重要性。 |
 | `fdr_control` | `"knockoff_plus"` | `knockoff_plus` 偏移为 1，`knockoff` 为 0；后者在相应理论下针对不同的修正 FDR 保证。 |
 | `random_state` | `None` | 构造或随机统计量拟合的整数种子。原生 Torch model-X 的可重复性范围与 `None` 的行为见下文。 |
@@ -64,11 +64,10 @@ fixed-X 函数/类只接受其签名中的共享参数子集。`modelx_*` 与采
 
 ### 选择前验证 q
 
-调用 `fixed_x_knockoff_filter`、`model_x_knockoff_filter`、`knockoff_filter`
-或拟合任一选择器前，应检查 `np.isfinite(q) and 0 < q < 1`。两种阈值规则
-当前都可能接受 `q=np.nan`，返回无效的空选择、`threshold=inf`、
-`estimated_fdr=0.0` 及全为 False 的选择掩码。不能把它解释为有效的无发现结果。
-后面的独立示例包含调用前检查；统计假设仍需另外满足。
+`fixed_x_knockoff_filter`、`model_x_knockoff_filter`、`knockoff_filter` 与两个选择器
+均在 knockoff 构造和统计量计算前强制校验 `np.isfinite(q) and 0 < q < 1`。两种阈值规则下，
+`q=np.nan`、无穷大、布尔值或 `(0, 1)` 之外的取值都会直接抛出 `ValueError`，不再返回空选择。
+后面的独立示例仍保留调用前检查；统计假设仍需另外满足。
 
 ### 兼容模式的实际方法与回退
 

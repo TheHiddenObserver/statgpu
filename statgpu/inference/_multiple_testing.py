@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Optional, Tuple
 
 import numpy as np
@@ -116,9 +117,11 @@ def _normalize_combine_method(method: str) -> str:
 
 
 def _validate_alpha(alpha: float) -> float:
-    alpha_f = float(alpha)
-    if alpha_f <= 0.0 or alpha_f >= 1.0:
-        raise ValueError("alpha must be in (0, 1)")
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    alpha_f = _coerce_real_scalar(alpha, "alpha must be finite and in (0, 1)")
+    if not math.isfinite(alpha_f) or alpha_f <= 0.0 or alpha_f >= 1.0:
+        raise ValueError("alpha must be finite and in (0, 1)")
     return alpha_f
 
 
@@ -279,9 +282,8 @@ def adjust_pvalues(
         One of: 'bh', 'by', 'holm', 'bonferroni', 'hochberg'.
         Common aliases are accepted (e.g., 'fdr_bh', 'bonf', 'step_up').
     alpha : float, default=0.05
-        Finite rejection threshold in (0, 1). The current validator does
-        not reject NaN and would return an all-false mask; validate levels
-        computed from external inputs before calling.
+        Finite rejection threshold strictly in (0, 1); non-finite (including
+        NaN) or out-of-range values raise ValueError.
     axis : int or None, default=None
         Axis along which to adjust p-values.
         If None, adjusts over all values flattened.

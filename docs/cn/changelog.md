@@ -1,9 +1,21 @@
 # Changelog
 
 > 语言：中文<br>
-> 最后更新：2026-12-30<br>
+> 最后更新：2026-12-31<br>
 > 页面定位：变更记录<br>
 > 切换：[English](../en/changelog.md)
+
+## 未发布 — 静默忽略参数修复与 NaN/定义域校验加固
+
+### 修复
+
+- **去偏推断协方差契约（#180）**：稀疏高斯 `debiased` 推断在 `ElasticNet`、`PenalizedLinearRegression`、`PenalizedGeneralizedLinearModel` 与 `PenalizedGLM_CV`（含交叉验证前预检）上对不支持的 HC/HAC `cov_type` 或非 `None` 的 `hac_maxlags` 明确抛出 `NotImplementedError`，在 `DebiasedInferenceResult` 中记录 `cov_type="nonrobust"`，并使 `PenalizedLinearRegression.summary()` 报告一致的协方差类型。
+- **显式 `GAM.fit` 签名（#181）**：将 `GAM.fit(X, y=None, **fit_params)` 改为显式 `GAM.fit(X, y=None, sample_weight=None)`，传入 `sample_weight` 时抛出 `NotImplementedError`，未知关键字参数在基函数构造或状态修改前即触发 `TypeError`。
+- **加权 `KernelRidge` 与 `KernelRidgeCV`（#217）**：在 NumPy、CuPy 与 Torch 上为 `KernelRidge.fit(X, y, sample_weight=None)` 与 `KernelRidgeCV.fit(X, y, sample_weight=None)` 实现精确的按损失求和加权 RKHS 求解，具备前置权重校验、零权重精确排除、加权 CV 网格/评分与常数权重缩放等价性。
+- **卡方核构造参数 `gamma`（#219）**：`KernelRidge` 与 `KernelRidgeCV` 现将构造参数 `gamma` 正确传递给 `"chi2"` / `"chi-squared"` 核，同时保留构造参数 `gamma` 优先于 `kernel_params["gamma"]` 的规则。
+- **直接稀疏高斯 KKT 停止准则（#233）**：`Lasso`、`ElasticNet`、`PenalizedLinearRegression`、`PenalizedGeneralizedLinearModel` 与 `LassoCV` 在 CPU FISTA、CPU 坐标下降与 GPU FISTA 上真正执行 `stopping="kkt"` 精确 KKT 残差检验，设置 `converged_` 并在耗尽迭代预算时发出 `ConvergenceWarning`；对不支持的 `stopping` 取值/路径（如 `solver="admm"`、`penalty="l2"`、非高斯）以及无效 `lipschitz_L` / 负 `max_iter` 抛出 `ValueError`。
+- **ADMM 惩罚参数 `admm_rho` 传递（#234）**：在 `admm_solver`、`Lasso`、`LassoCV` 及统一 ADMM 分派中严格校验 `admm_rho` 为有限正实数（拒绝布尔值、非有限值与非正值），并将 `admm_rho` 作为初始 `rho` 传递到直接求解与 `LassoCV` 最终重拟合。
+- **KDE `confidence_level`（#184）、多重检验 `alpha`（#210）与 Knockoff `q`（#235）的 NaN 与定义域校验**：所有公开入口在拟合或统计计算前即以 `ValueError` 拒绝 `NaN`、`±inf`、布尔值与越界取值。
 
 ## 未发布 — 设备路由、Torch 形状检查与推断正确性修复
 

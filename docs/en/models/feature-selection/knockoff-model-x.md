@@ -1,7 +1,7 @@
 # Model-X Knockoff Selection
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-31  
 > This page: Model-X tutorial  
 > Switch: [Chinese](../../../cn/models/feature-selection/knockoff-model-x.md)
 
@@ -74,10 +74,11 @@ possible threshold ratio is 1/p for p candidate features; q=0.20 needs at least 
 at an eligible threshold. Twenty features make that possible, not certain.
 Do not change q after seeing the selection to get more discoveries.
 
-Before any filter call or selector fit, check
-`np.isfinite(q) and 0 < q < 1`. Current validation misses `q=np.nan` and may
-return an invalid empty selection with `threshold=inf`, `estimated_fdr=0.0`
-or an all-false mask under either threshold rule.
+All filter functions and selector fits enforce `np.isfinite(q) and 0 < q < 1`
+(rejecting `q=np.nan`, infinities, booleans, and values outside `(0, 1)` with
+`ValueError` before knockoff construction or statistic evaluation under either
+threshold rule). Checking `q` upfront in your workflow still makes invalid
+configurations fail immediately.
 
 <a id="tied-statistic-limitation"></a>
 

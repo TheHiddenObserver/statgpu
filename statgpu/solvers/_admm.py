@@ -9,6 +9,7 @@ reuses the penalty proximal operator and is element-wise / GPU-friendly.
 
 from __future__ import annotations
 
+import math
 import warnings
 
 import numpy as np
@@ -32,6 +33,20 @@ from ._utils import (
 )
 
 __all__ = ["admm_solver"]
+
+
+def _validate_admm_rho(value, name: str = "admm_rho") -> float:
+    """Validate that an ADMM penalty parameter is a finite positive float."""
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    rho_f = _coerce_real_scalar(
+        value,
+        f"{name} must be a finite positive float, got {value!r}",
+        scalar_error_message=f"{name} must be a finite positive scalar float, got {value!r}",
+    )
+    if not math.isfinite(rho_f) or rho_f <= 0.0:
+        raise ValueError(f"{name} must be finite and > 0, got {value!r}")
+    return rho_f
 
 
 def admm_solver(
@@ -93,6 +108,7 @@ def admm_solver(
     -------
     coef : array, n_iter : int
     """
+    rho = _validate_admm_rho(rho, name="rho")
     backend = _resolve_backend("auto", X)
     X_proc, y_proc = loss.preprocess(X, y)
     _validate_uniform_sample_weight(sample_weight, X_proc.shape[0], "admm_solver")

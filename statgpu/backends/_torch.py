@@ -21,6 +21,7 @@ import numpy as np
 from statgpu.backends._base import BackendBase
 from statgpu.backends._utils import (
     _cupy_to_torch_dlpack,
+    _is_cupy_like,
     _move_torch_tensor,
     _numpy_to_torch_tensor,
 )
@@ -92,7 +93,7 @@ class TorchBackend(BackendBase):
         self._ensure_initialized()  # Warmup on first use to avoid lazy CUDA init
         if isinstance(x, torch.Tensor):
             t = _move_torch_tensor(x, device=self._device, dtype=dtype)
-        elif hasattr(x, "get"):
+        elif _is_cupy_like(x):
             # CuPy arrays expose a .get() method that transfers the array from
             # GPU memory to a NumPy ndarray on the host.  Duck-typing avoids a
             # mandatory cupy import here.
@@ -136,7 +137,7 @@ class TorchBackend(BackendBase):
         if isinstance(x, torch.Tensor):
             # Move to CPU first, then convert to numpy
             return x.detach().cpu().numpy()
-        if hasattr(x, "get"):
+        if _is_cupy_like(x):
             # CuPy arrays expose a .get() method that transfers the array from
             # GPU memory to a NumPy ndarray on the host.
             return x.get()

@@ -1,7 +1,7 @@
 # 核岭回归交叉验证
 
 > 语言：中文  
-> 最后更新：2026-10-13  
+> 最后更新：2026-12-31  
 > 切换：[English](../../../en/models/nonparametric/kernel-ridge-cv.md)
 
 ## 不使用测试集，选择正则化强度
@@ -49,7 +49,10 @@ Q^\top y_T.
 $$
 
 这样就不必为每个候选重新求解线性系统。每次拟合均使用
-[按损失求和的核岭目标函数](kernel-ridge.md#theory)。
+[按损失求和的核岭目标函数](kernel-ridge.md#theory)。当向 `fit` 传入 `sample_weight`
+时，各折在正权重训练行上求解加权 RKHS 系统，在正权重验证行上计算加权验证 MSE
+与 R²（要求每个训练折和验证折的总权重严格为正），按加权核谱构造自动 alpha 网格，
+并用完整权重完成最终 `estimator_` 重拟合。
 
 <a id="example"></a>
 <a id="kernel-cv-workflow"></a>
@@ -229,7 +232,11 @@ print("Held-out MSE:", np.mean((y_test - held_out_prediction) ** 2))
 
 ## 能力边界与计算成本
 
-交叉验证不提供系数推断或置信区间。底层模型采用无权重拟合，本类没有样本权重参数。
+交叉验证不提供系数推断或置信区间。`fit(X, y, sample_weight=None)` 支持与 `KernelRidge`
+一致的按损失求和有限非负样本权重（每个训练折和验证折的总权重必须严格为正），并在自动
+alpha 网格、折内求解、加权验证评分与最终重拟合中一致生效；`score(X, y)`（以及
+`estimator_.score(X, y)`）仍计算不加权 R²，如需加权评估请基于 `predict(X)` 自行计算。
+构造参数 `gamma` 同样适用于卡方核（`"chi2"` / `"chi-squared"`）及 RBF、Laplacian、多项式和 Sigmoid 核。
 [KernelRidge 注意事项](kernel-ridge.md#numerical-precautions) 同样适用：有限数据
 可能产生溢出的核，RBF 坐标尺度不当可能丢失距离，重新拟合时也可能加入数值扰动。
 

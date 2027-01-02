@@ -23,6 +23,7 @@ from statgpu.backends import (
     _numpy_to_torch_tensor,
     _move_torch_tensor,
 )
+from statgpu.backends._utils import _is_cupy_like
 
 
 class BaseEstimator(ABC):
@@ -527,7 +528,7 @@ class BaseEstimator(ABC):
         elif backend == "cupy":
             return self._to_cupy(X)
         elif backend == "numpy":
-            if hasattr(X, "get"):
+            if _is_cupy_like(X):
                 return X.get()
             # Handle torch tensors that may be on CUDA — must move to CPU first
             if hasattr(X, 'cpu') and hasattr(X, 'numpy'):
@@ -549,7 +550,7 @@ class BaseEstimator(ABC):
                 pass
 
         # Convert to numpy first for CPU paths or for non-CuPy inputs.
-        if hasattr(X, "get"):  # CuPy-like array
+        if _is_cupy_like(X):  # CuPy-like array
             X_np = X.get()
         elif hasattr(X, "cpu"):  # PyTorch tensor
             X_cpu = X.detach().cpu() if hasattr(X, "detach") else X.cpu()
@@ -582,7 +583,7 @@ class BaseEstimator(ABC):
         if isinstance(X, torch.Tensor):
             return _move_torch_tensor(X, device=device) if device else X
 
-        if hasattr(X, "get"):  # CuPy
+        if _is_cupy_like(X):  # CuPy
             tensor = _cupy_to_torch_dlpack(X, device=device)
             if tensor is not None:
                 return tensor
@@ -617,7 +618,7 @@ class BaseEstimator(ABC):
             if arr is not None:
                 return arr
             X_np = X.detach().cpu().numpy()
-        elif hasattr(X, "get"):  # CuPy (shouldn't happen, but handle it)
+        elif _is_cupy_like(X):  # CuPy (shouldn't happen, but handle it)
             X_np = X.get()
         else:
             X_np = np.asarray(X)
@@ -626,7 +627,7 @@ class BaseEstimator(ABC):
     
     def _to_numpy(self, X) -> np.ndarray:
         """Convert array back to numpy."""
-        if hasattr(X, 'get'):  # CuPy
+        if _is_cupy_like(X):  # CuPy
             return X.get()
         elif hasattr(X, 'cpu'):  # PyTorch
             return X.detach().cpu().numpy()
@@ -672,9 +673,8 @@ class BaseEstimator(ABC):
             Adjustment method: ``bh``, ``by``, ``holm``, ``bonferroni``, or
             ``hochberg`` (aliases accepted).
         alpha : float, default=0.05
-            Finite rejection threshold in (0, 1). Validate before calling:
-            the current implementation can accept NaN and return all-false
-            rejection decisions.
+            Finite rejection threshold strictly in (0, 1); non-finite
+            (including NaN) or out-of-range values raise ValueError.
         axis : int or None, default=0
             Axis along which to adjust. ``None`` flattens all entries.
         backend : {'auto', 'numpy', 'cupy', 'torch'}, default='auto'
@@ -691,6 +691,7 @@ class BaseEstimator(ABC):
             Unlike the module function, this method does not return a tuple.
         """
         from statgpu.inference import adjust_pvalues as _adjust_pvalues
+        from statgpu.inference._multiple_testing import _validate_alpha
 
         source = pvalues
         if source is None:
@@ -700,6 +701,7 @@ class BaseEstimator(ABC):
                 "No p-values available. Fit with inference enabled or pass pvalues explicitly."
             )
 
+        alpha_f = _validate_alpha(alpha)
         backend_name = self._resolve_inference_backend(backend)
 
         pvals = self._cast_inference_array(source, backend_name)
@@ -707,14 +709,14 @@ class BaseEstimator(ABC):
         reject, pvals_adj = _adjust_pvalues(
             pvals,
             method=method,
-            alpha=alpha,
+            alpha=alpha_f,
             axis=axis,
             backend=backend_name,
         )
 
         return {
             "method": method,
-            "alpha": float(alpha),
+            "alpha": alpha_f,
             "axis": axis,
             "backend": backend_name,
             "pvalues": pvals,

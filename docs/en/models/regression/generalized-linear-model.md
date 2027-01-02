@@ -1,7 +1,7 @@
 # GeneralizedLinearModel and Penalized GLM
 
 > Language: English  
-> Last updated: 2026-10-17<br>
+> Last updated: 2026-12-31<br>
 > This page: Model documentation  
 > Switch: [Chinese](../../../cn/models/regression/generalized-linear-model.md)
 
@@ -134,7 +134,7 @@ The intercept remains unpenalized. `penalty` selects the penalty and `alpha` con
 
 ## Solver selection
 
-Smooth GLMs use supported first- or second-order solvers. Non-smooth penalized objectives use proximal methods such as FISTA and FISTA-BB. In current direct sparse Gaussian fits, `stopping="kkt"` does not switch the stopping check; see the [direct-fit control limits](../../reference/linear-model-api.md#elasticnet).
+Smooth GLMs use supported first- or second-order solvers. Non-smooth penalized objectives use proximal methods such as FISTA and FISTA-BB. Direct sparse Gaussian FISTA, FISTA-BB, and coordinate-descent fits support `stopping="kkt"` (recording `converged_` and warning with `ConvergenceWarning` if the iteration budget is exhausted, while unsupported solver, loss, or penalty combinations raise `ValueError`); see the [direct-fit control limits](../../reference/linear-model-api.md#elasticnet).
 
 The following table describes the unified **penalized-estimator** automatic dispatch. Ordinary GLM defaults to IRLS as described above; it does not inherit this table merely because C adds a ridge term.
 

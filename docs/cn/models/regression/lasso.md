@@ -1,7 +1,7 @@
 # Lasso
 
 > 语言：中文  
-> 最后更新：2026-10-09<br>
+> 最后更新：2026-12-31<br>
 > 页面定位：模型文档  
 > 切换：[English](../../../en/models/regression/lasso.md)
 
@@ -103,22 +103,32 @@ print("Test R2:", round(model.score(X_test, y_test), 3))
 - 需要不确定性结果时，应主动选择推断方法。同一数据上的调参和变量选择
   会引入额外不确定性，下文方法不会自动消除它，详见[交叉验证](../../guides/cross-validation.md)。
 
-## 求解器与当前控制参数限制
+<a id="求解器与当前控制参数限制"></a>
+
+## 求解器与收敛控制
 
 `solver` 选择算法，`device` 选择执行位置。CPU 坐标下降使用
 `solver="coordinate_descent"`；受支持的 CPU/GPU 近端拟合可使用 `solver="fista"`。
 其他组合见[求解器与惩罚兼容参考](../../guides/solver-penalty-matrix.md)。
 
-当前直接高斯拟合会保存 `stopping="coef_delta"` 或 `"kkt"`，但**不据此切换停止检查**。
-CPU FISTA 和坐标下降检查系数变化绝对值之和，GPU FISTA 也检查系数变化；
-ADMM 检查原始与对偶残差。因此，`stopping="kkt"` 不能证明直接拟合满足 KKT 容差。
-尺度悬殊时，即使系数变化很小，最优性误差仍可能很大；应合理缩放特征，
-对精度要求高时独立检查目标函数或 KKT 残差。单独的 Lasso CV/路径辅助算法
-有自己的停止逻辑，路径检查成功不代表最终直接模型重拟合也通过了 KKT 检查。
+直接稀疏高斯拟合在 CPU FISTA、CPU 坐标下降与 GPU FISTA 上均同时支持
+`stopping="coef_delta"`（默认）与 `stopping="kkt"`：
 
-`admm_rho` 当前仅被保存，统一 ADMM 实际以 rho=1.0 启动。是否自适应调整
-取决于求解方式：平方误差的直接 Cholesky 求解保持 rho 不变，其他路径可以自适应调整。
-因此该构造参数不是有效调参手段；转交给 `LassoCV` 最终重拟合时也有此限制。
+- `stopping="coef_delta"` 检查系数 L1 变化（系数绝对变化之和；CPU FISTA/坐标下降
+  每轮检查，GPU FISTA 每 5 轮及最后一轮检查）。
+- `stopping="kkt"` 按平均损失 L1/L2 目标计算精确 KKT 残差并与 `tol` 比较，
+  更新 `converged_`（满足容差为 `True`，耗尽 `max_iter` 仍未满足为 `False`），
+  并在耗尽预算时发出 `ConvergenceWarning`。
+- 对不支持 KKT 停止的直接求解器（例如以原始/对偶残差停止的 `solver="admm"`），
+  请求 `stopping="kkt"` 会明确抛出 `ValueError`。
+
+特征尺度悬殊时近端算法收敛仍可能较慢；应使用训练集统计量合理缩放特征，
+并在精度要求高时检查 `converged_`。单独的 Lasso CV/路径辅助算法有自己的停止逻辑，
+路径收敛不自动替代最终直接重拟合的 KKT 检查。
+
+`admm_rho` 必须为有限正实数（默认 `1.0`），会作为初始惩罚参数 `rho` 传递给统一 ADMM
+（包括 `LassoCV` 最终重拟合）。是否自适应调整取决于求解方式：平方误差的直接 Cholesky
+求解保持 rho 不变，其他非 Cholesky 路径则从 `admm_rho` 开始自适应调整。
 `cpu_solver` 是弃用兼容参数，直接算法应使用 `solver` 选择，详见
 [惩罚模型求解器 API 迁移指南](../../guides/penalized-solver-api-migration.md)。
 
@@ -258,7 +268,7 @@ $$
 | `fit_intercept` | `True` | 是否拟合截距 |
 | `max_iter` | `1000` | 优化最大迭代次数 |
 | `tol` | `1e-4` | 收敛容差 |
-| `stopping` | `"coef_delta"` | 保存 `coef_delta` / `kkt` 请求，但当前直接拟合忽略此选项，见前述求解限制 |
+| `stopping` | `"coef_delta"` | 直接拟合收敛准则：`"coef_delta"`（默认）或 `"kkt"`（在 FISTA/坐标下降上执行精确 KKT 检查并记录 `converged_`；对 `solver="admm"` 抛出 `ValueError`） |
 | `inference_method` | `"debiased"` | `post_selection_ols` / `debiased` / `bootstrap`；普通 `auto` 解析为 `debiased`。设置 `enable_simultaneous_inference=True` 时应显式使用 `debiased`，构造函数当前拒绝 `auto`。`cpu_ols` 和 `gpu_ols` 暂时作为弃用别名接受 |
 | `nodewise_alpha` | `None` | 去偏推断中逐节点 Lasso 的惩罚强度 |
 | `n_bootstrap` | `200` | 残差自助法重拟合次数，至少为 2 |
@@ -275,7 +285,7 @@ $$
 | `solver` | `"fista"` | 与后端无关的直接拟合求解器；CPU 坐标下降使用 `coordinate_descent` |
 | `cpu_solver` | `"coordinate_descent"` | **弃用兼容参数**；不再决定直接拟合算法，请改用 `solver` |
 | `lipschitz_L` | `None` | 兼容迭代求解器可使用的显式 Lipschitz 常数 |
-| `admm_rho` | `1.0` | 当前仅被保存，统一 ADMM 忽略此值，以 rho=1.0 启动。是否自适应调整取决于求解方式；直接 Cholesky 求解保持 rho 不变 |
+| `admm_rho` | `1.0` | 有限正数初始 ADMM 惩罚参数 `rho`，传递给统一 ADMM（含 `LassoCV` 最终重拟合）。是否自适应调整取决于求解方式；直接 Cholesky 求解保持 rho 不变 |
 | `gpu_memory_cleanup` | `False` | 在支持的路径上，拟合后是否请求释放可回收的 GPU 缓存内存 |
 
 ## 完整的同时推断示例
@@ -318,7 +328,7 @@ print(ci_marginal.shape, ci_simul.shape)
 
 ## 输出
 
-- 惩罚预测拟合：`intercept_`、`coef_`、`n_iter_`；
+- 惩罚预测拟合：`intercept_`、`coef_`、`n_iter_`，以及 `converged_`（直接 FISTA/FISTA-BB/坐标下降拟合公布的布尔收敛标记；其他求解器无此属性）；
 - 推断（启用时）：`_params`、`_bse`、`_tvalues` / `_zvalues`、`_pvalues`、`_conf_int`、`_inference_result`；
 - 成功的多特征 `debiased` 推断：`nodewise_alpha_` 记录实际采用的逐节点调参值；
 - `post_selection_ols`：`coef_` 仍是惩罚系数，`_params` 保存嵌入完整参数布局的活跃集 OLS/WLS 重拟合结果；
@@ -332,7 +342,7 @@ print(ci_marginal.shape, ci_simul.shape)
 - **`alpha` 与 `nodewise_alpha` 有什么区别？**  
   `alpha` 定义用于预测/变量选择的主 Lasso 拟合；`nodewise_alpha` 只用于去偏推断中的近似精度矩阵构造。
 - **为什么同样 `tol` 下 CPU/GPU 迭代数不同？**  
-  不同数值后端和算法可能产生不同收敛轨迹；比较时应固定 `solver`、容差与数据尺度；当前直接拟合的 `stopping` 选项不生效。
+  不同数值后端和算法可能产生不同收敛轨迹；比较时应固定 `solver`、`stopping`、容差与数据尺度，使用 `stopping="kkt"` 时应检查 `converged_`。
 - **CPU 用户应该设置 `cpu_solver` 吗？**  
   不应该。直接拟合统一使用 `solver`；`cpu_solver` 只是旧 CPU/GPU 分离接口的弃用兼容参数。
 - **应该根据硬件选择 `cpu_ols` 或 `gpu_ols` 吗？**  

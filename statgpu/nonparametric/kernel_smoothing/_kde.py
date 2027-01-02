@@ -716,9 +716,13 @@ class KDEBootstrapResult:
 
 
 def _validate_confidence_level(confidence_level: float) -> float:
-    level = float(confidence_level)
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    level = _coerce_real_scalar(
+        confidence_level, "confidence_level must be finite and in (0, 1)"
+    )
     if not np.isfinite(level) or level <= 0.0 or level >= 1.0:
-        raise ValueError("confidence_level must be in (0, 1)")
+        raise ValueError("confidence_level must be finite and in (0, 1)")
     return level
 
 
@@ -810,7 +814,8 @@ def kde_confidence_interval(
     n_resamples : int, default=200
         Positive bootstrap replicate count, validated even for normal intervals.
     confidence_level : float, default=0.95
-        Finite value strictly between zero and one; do not pass NaN.
+        Finite value strictly between zero and one; non-finite or out-of-range
+        values raise ValueError.
     random_state : int, numpy.random.Generator or None, default=None
         Bootstrap seed or advancing NumPy generator; unused by the normal method.
     method : {'normal', 'bootstrap'}, default='normal'

@@ -1,7 +1,7 @@
 # Kernel methods API
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-31  
 > Switch: [Chinese](../../cn/reference/kernel-methods-api.md)
 
 This reference lists the signatures, parameters, methods, fitted attributes, and
@@ -65,7 +65,7 @@ For a positive-semidefinite kernel, this corresponds to minimizing $\lVert y-Kc\
 
 | Method | Return and restrictions |
 |---|---|
-| `fit(X, y, sample_weight=None)` | Returns `self`. Fits an **unweighted** objective: the accepted `sample_weight` is currently ignored. Omit it. Removing zero-weight rows can exclude observations but does not implement arbitrary weighted fitting. |
+| `fit(X, y, sample_weight=None)` | Returns `self`. Solves the weighted summed-loss RKHS objective $\sum_i w_i(y_i-f(x_i))^2+\alpha\lVert f\rVert_{\mathcal{H}}^2$ ($w_i=1$ when `sample_weight=None`). Nonnegative finite weights with positive sum are required; zero-weight rows are excluded from the linear system and receive zero dual coefficients, and scaling all weights by $s>0$ scales the effective penalty to $\alpha/s$. |
 | `predict(X)` | Backend response array `(q,)` or `(q,r)`. |
 | `score(X, y)` | Python float: uniform average of per-target R-squared. Response shape must match predictions after vector-to-column conversion. Constant targets score 1 when residual sum of squares is at most `1e-15`, otherwise 0. |
 | `get_params(deep=True)`, `set_params(**params)` | Parameter-management behavior described above. |
@@ -93,7 +93,7 @@ If the direct solve raises a linear-algebra exception, fitting retries with prog
 
 | Method | Return and restrictions |
 |---|---|
-| `fit(X, y)` | Returns `self`; searches alpha and refits a final KernelRidge on all supplied training rows. No sample-weight argument. |
+| `fit(X, y, sample_weight=None)` | Returns `self`; searches alpha (using weighted fold fits, weighted validation MSE/R², and weighted spectrum grid when `sample_weight` is supplied, requiring positive total weight in every training and validation fold) and refits a final `KernelRidge` on all supplied training rows with the same weights. |
 | `predict(X)` | Delegates to `estimator_`; backend `(q,)` or `(q,r)` predictions. |
 | `score(X, y)` | Delegates to `estimator_`; Python float R-squared as above. |
 | `get_params(deep=True)`, `set_params(**params)` | Parameter-management behavior described above. |
@@ -201,8 +201,7 @@ Constructor controls are not forwarded identically by all estimators:
 
 | Estimator | Forwarding rules |
 |---|---|
-| KernelRidge / KernelRidgeCV | Start with a copy of `kernel_params` or `{}`. For normalized names `rbf`, `gaussian`, `polynomial`, `poly`, `laplacian`, and `sigmoid`, non-`None` constructor `gamma` overrides the dictionary. For polynomial aliases, nondefault `degree != 3` overrides dictionary `degree`. For polynomial aliases and sigmoid, nondefault `coef0 != 1` overrides dictionary `coef0`. Defaults leave dictionary entries intact. |
-| KernelRidge / KernelRidgeCV with chi-squared | Constructor `gamma` is currently ignored; use `kernel_params={"gamma": value}`. Otherwise the function default is `1.0`. |
+| KernelRidge / KernelRidgeCV | Start with a copy of `kernel_params` or `{}`. For normalized names `rbf`, `gaussian`, `polynomial`, `poly`, `laplacian`, `sigmoid`, `chi2`, and `chi-squared`, non-`None` constructor `gamma` overrides `kernel_params={"gamma": value}` (leaving `gamma=None` preserves a dictionary gamma or the kernel's default). For polynomial aliases, nondefault `degree != 3` overrides dictionary `degree`. For polynomial aliases and sigmoid, nondefault `coef0 != 1` overrides dictionary `coef0`. Defaults leave dictionary entries intact. |
 | KernelRidge / KernelRidgeCV with a callable | Constructor `gamma`, `degree`, and `coef0` are not automatically passed. Put callable-specific keywords in `kernel_params`. |
 | KernelPCA / Nystroem | No `kernel_params` argument. Every non-`None` `gamma` is forwarded, including to chi-squared and callables. For exact lowercase `poly`/`polynomial`, both `degree` and `coef0` are forwarded, including their defaults. For exact lowercase `sigmoid`, `coef0` is forwarded. |
 
@@ -318,7 +317,7 @@ $$
 
 This is the exponentiated chi-squared kernel, not the additive chi-squared kernel. It requires non-negative input features, matching two-dimensional shapes, and finite nonnegative gamma; violations raise `ValueError`. The default gamma is `1.0`, not `1/p`.
 
-NumPy treats zero/zero feature contributions as zero. CuPy/Torch floor each denominator at `1e-10`, which changes results for very small nonnegative features and uses broadcasted `(n,q,p)` temporaries. Do not center histogram features into negative values. KernelRidge/CV require a gamma override through `kernel_params`, as described above.
+NumPy treats zero/zero feature contributions as zero. CuPy/Torch floor each denominator at `1e-10`, which changes results for very small nonnegative features and uses broadcasted `(n,q,p)` temporaries. Do not center histogram features into negative values. `KernelRidge` and `KernelRidgeCV` honor both constructor `gamma` and `kernel_params={"gamma": value}` (with non-`None` constructor `gamma` taking precedence).
 
 ## Backend and Execution Boundaries
 
@@ -363,7 +362,7 @@ Discard nonfinite fits, review feature units/scales and kernel parameters, then 
 
 These estimators do not expose coefficient-level standard errors, hypothesis tests, or confidence intervals. There is no strict/approximate inference mode. Nystroem is an explicit low-rank kernel approximation, not a silent fallback for an exact estimator. Evaluate prediction scores, CV loss, embeddings, approximation diagnostics, and application-specific behavior.
 
-For kernel ridge, verify the regularized linear system or compare with scikit-learn using the same kernel, alpha, data, and **unweighted summed-loss** objective. A jitter-stabilized solve may differ from the original system. For CV, inspect finite per-candidate MSE and verify that the final refit uses selected alpha. For Nystroem comparisons, align selected landmarks, their order, and the singular-value floor. Compare KernelPCA subspaces when eigenvector sign/basis ambiguity matters. CPU checks do not establish GPU numerical accuracy or speed; validate on the intended device.
+For kernel ridge, verify the regularized linear system or compare with scikit-learn using the same kernel, alpha, data, `sample_weight`, and **summed-loss** objective. A jitter-stabilized solve may differ from the original system. For CV, inspect finite per-candidate MSE and verify that the final refit uses selected alpha. For Nystroem comparisons, align selected landmarks, their order, and the singular-value floor. Compare KernelPCA subspaces when eigenvector sign/basis ambiguity matters. CPU checks do not establish GPU numerical accuracy or speed; validate on the intended device.
 
 ## Complexity
 

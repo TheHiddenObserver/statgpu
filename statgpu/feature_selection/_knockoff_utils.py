@@ -323,9 +323,13 @@ def _random_permutation_inds(length: int, random_state: Optional[int]):
 
 
 def _validate_q(q: float) -> float:
-    q_f = float(q)
-    if q_f <= 0.0 or q_f >= 1.0:
-        raise ValueError("q must be in (0, 1)")
+    from statgpu.backends._utils import _coerce_real_scalar
+
+    q_f = _coerce_real_scalar(
+        q, "q must be finite and strictly between 0 and 1"
+    )
+    if not np.isfinite(q_f) or q_f <= 0.0 or q_f >= 1.0:
+        raise ValueError("q must be finite and strictly between 0 and 1")
     return q_f
 
 
@@ -969,6 +973,7 @@ def _compute_w_statistics(
 
 
 def _knockoff_threshold_and_path(W, q: float, offset: int):
+    q_f = _validate_q(q)
     W_np = np.asarray(_to_numpy(W), dtype=np.float64).reshape(-1)
     if W_np.size == 0:
         return float(np.inf), 0.0, []
@@ -994,8 +999,8 @@ def _knockoff_threshold_and_path(W, q: float, offset: int):
             }
         )
 
-    if np.any(hat_fdrs <= float(q)):
-        valid = np.where(hat_fdrs <= float(q))[0]
+    if np.any(hat_fdrs <= q_f):
+        valid = np.where(hat_fdrs <= q_f)[0]
         chosen_rank = int(valid.max())
         chosen_threshold = float(abs_w[inds[chosen_rank]])
         if chosen_threshold == 0.0:

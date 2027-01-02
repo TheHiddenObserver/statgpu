@@ -1,7 +1,7 @@
 # Cross-Validation
 
 > Language: English  
-> Last updated: 2026-10-17
+> Last updated: 2026-12-31
 > This page: user guide for CV selection and refit behavior  
 > Switch: [Chinese](../../cn/guides/cross-validation.md)
 
@@ -33,7 +33,7 @@ For the public execution model behind these behaviors—including the selection/
 | `CoxPHCV` | `CoxPH` | Cox penalty strength |
 | `KernelRidgeCV` | `KernelRidge` | `alpha` for a fixed kernel |
 
-`KernelRidgeCV` accepts an integer `cv`, not custom `cv_splits`, and does not accept fit-time `sample_weight`. Its selected mean MSE and reported `best_score_` (mean R²) are different quantities; see the [complete kernel CV reference](../reference/kernel-methods-api.md#kernelridgecv). Covariance selection is covered separately by [GraphicalLassoCV](../models/covariance/covariance-graphical-lasso-cv.md).
+`KernelRidgeCV` accepts an integer `cv` (not custom `cv_splits`) and supports fit-time `sample_weight` (weighted fold fits, weighted validation MSE/R², and weighted final refit, requiring positive total weight in each fold). Its selected mean MSE and reported `best_score_` (mean R²) are different quantities; see the [complete kernel CV reference](../reference/kernel-methods-api.md#kernelridgecv). Covariance selection is covered separately by [GraphicalLassoCV](../models/covariance/covariance-graphical-lasso-cv.md).
 
 For exact loss × penalty × solver availability, use the [Solver × Penalty Compatibility Matrix](solver-penalty-matrix.md). Model-specific statistical restrictions belong to the corresponding model page.
 

@@ -1,7 +1,7 @@
 # Fixed-X Knockoff Selection
 
 > Language: English  
-> Last updated: 2026-10-13  
+> Last updated: 2026-12-31  
 > This page: Fixed-X tutorial  
 > Switch: [Chinese](../../../cn/models/feature-selection/knockoff-fixed-x.md)
 
@@ -78,10 +78,10 @@ With p candidate features, knockoff+ has a minimum possible threshold ratio of 1
 five positive discoveries at an eligible threshold. It does not guarantee a
 nonempty selection, even with 20 predictors.
 
-Before any filter call or selector fit, validate
-`np.isfinite(q) and 0 < q < 1`. Current validation misses `q=np.nan`, which can
-produce an invalid empty selection with `threshold=inf`, `estimated_fdr=0.0`
-and an all-false selector mask. This warning applies to both threshold rules.
+`q` must satisfy `np.isfinite(q) and 0 < q < 1`: all knockoff filters and
+selectors reject `q=np.nan`, infinities, booleans, and out-of-range targets
+with `ValueError` before construction or statistic computation under both
+threshold rules.
 
 <a id="tied-statistic-limitation"></a>
 

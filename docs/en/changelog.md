@@ -1,11 +1,23 @@
 # Changelog
 
 > Language: English  
-> Last updated: 2026-12-30<br>
+> Last updated: 2026-12-31<br>
 > This page: Release history  
 > Switch: [Chinese](../cn/changelog.md)
 
 This page records user-visible changes for current and recent statgpu releases.
+
+## Unreleased — Silent-ignore fixes and NaN/domain validation guards
+
+### Fixed
+
+- **Debiased inference covariance contract (#180)**: Sparse Gaussian `debiased` inference now raises `NotImplementedError` for unsupported HC/HAC `cov_type` values and non-`None` `hac_maxlags` across `ElasticNet`, `PenalizedLinearRegression`, `PenalizedGeneralizedLinearModel`, and `PenalizedGLM_CV` (including before CV folds execute), records `cov_type="nonrobust"` in `DebiasedInferenceResult`, and reports `Covariance Type: nonrobust` consistently in `PenalizedLinearRegression.summary()`.
+- **Explicit `GAM.fit` signature (#181)**: Replaced `GAM.fit(X, y=None, **fit_params)` with `GAM.fit(X, y=None, sample_weight=None)`, raising `NotImplementedError` when `sample_weight` is supplied and `TypeError` for unknown keyword arguments before basis construction or state mutation.
+- **Weighted `KernelRidge` and `KernelRidgeCV` (#217)**: Implemented exact summed-loss weighted RKHS fitting across NumPy, CuPy, and Torch in both `KernelRidge.fit(X, y, sample_weight=None)` and `KernelRidgeCV.fit(X, y, sample_weight=None)`, with upfront weight validation, exact zero-weight exclusion, weighted CV scoring/grid construction, and constant-weight scaling equivalence.
+- **Chi-squared kernel constructor `gamma` (#219)**: `KernelRidge` and `KernelRidgeCV` now forward constructor `gamma` to `"chi2"` / `"chi-squared"` kernels across all backends while preserving `gamma` > `kernel_params["gamma"]` precedence.
+- **Direct sparse Gaussian KKT stopping (#233)**: `Lasso`, `ElasticNet`, `PenalizedLinearRegression`, `PenalizedGeneralizedLinearModel`, and `LassoCV` now honor `stopping="kkt"` across CPU FISTA, CPU coordinate descent, and GPU FISTA via exact KKT residual checks, `converged_` reporting, and `ConvergenceWarning` on exhaustion, and reject unsupported `stopping` values/paths (e.g., `solver="admm"`, `penalty="l2"`, non-Gaussian) and invalid `lipschitz_L` / negative `max_iter` with `ValueError`.
+- **ADMM penalty parameter forwarding (#234)**: Validated `admm_rho` as a finite strictly positive real in `admm_solver`, `Lasso`, `LassoCV`, and unified ADMM dispatch, forwarding `admm_rho` as the initial `rho` for both direct and `LassoCV` final refits.
+- **NaN and domain guards for KDE `confidence_level` (#184), multiple-testing `alpha` (#210), and knockoff `q` (#235)**: Rejected `NaN`, `±inf`, boolean, and out-of-range values with `ValueError` upfront before fitting or computation across all public entrypoints and backends.
 
 ## Unreleased — Device routing, Torch smoothing shapes, and inference correctness
 

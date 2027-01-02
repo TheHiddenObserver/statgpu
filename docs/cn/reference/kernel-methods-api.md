@@ -1,7 +1,7 @@
 # 核方法 API
 
 > 语言：中文  
-> 最后更新：2026-10-13  
+> 最后更新：2026-12-31  
 > 切换：[English](../../en/reference/kernel-methods-api.md)
 
 本页列出 `statgpu.nonparametric.kernel_methods` 中四个估计器和八个成对核函数
@@ -65,7 +65,7 @@ $$
 
 | 方法 | 返回值与限制 |
 |---|---|
-| `fit(X, y, sample_weight=None)` | 返回 `self`。拟合**不加权**目标，当前忽略已接受的 `sample_weight`，请省略。删除零权重行可排除观测，但不能实现任意加权拟合。 |
+| `fit(X, y, sample_weight=None)` | 返回 `self`。求解加权求和损失 RKHS 目标 $\sum_i w_i(y_i-f(x_i))^2+\alpha\lVert f\rVert_{\mathcal{H}}^2$（`sample_weight=None` 时 $w_i=1$）。要求有限、非负且总和为正的权重；零权重行从线性系统中排除并获得零对偶系数，将全部权重乘以 $s>0$ 等价于有效正则强度变为 $\alpha/s$。 |
 | `predict(X)` | 后端响应数组 `(q,)` 或 `(q,r)`。 |
 | `score(X, y)` | Python 浮点数：各响应列 R² 的等权平均。向量转列后，响应形状须与预测一致。常数响应的残差平方和不超过 `1e-15` 时取 1，否则取 0。 |
 | `get_params(deep=True)`、`set_params(**params)` | 参数管理规则见上文。 |
@@ -93,7 +93,7 @@ $$
 
 | 方法 | 返回值与限制 |
 |---|---|
-| `fit(X, y)` | 返回 `self`；搜索 alpha，然后在全部输入训练行上重新拟合最终 KernelRidge。没有样本权重参数。 |
+| `fit(X, y, sample_weight=None)` | 返回 `self`；搜索 alpha（传入 `sample_weight` 时在每折执行加权拟合、加权验证 MSE/R² 与加权核谱网格，要求每个训练折和验证折总权重均为正），并用相同权重在全部训练行上重新拟合最终 `KernelRidge`。 |
 | `predict(X)` | 委托给 `estimator_`，返回后端 `(q,)` 或 `(q,r)` 预测。 |
 | `score(X, y)` | 委托给 `estimator_`，返回上述 Python 浮点数 R²。 |
 | `get_params(deep=True)`、`set_params(**params)` | 参数管理规则见上文。 |
@@ -201,8 +201,7 @@ $$
 
 | 估计器 | 转发规则 |
 |---|---|
-| KernelRidge / KernelRidgeCV | 从 `kernel_params` 的副本或 `{}` 开始。对规范化后的 `rbf`、`gaussian`、`polynomial`、`poly`、`laplacian`、`sigmoid`，非 `None` 的构造 `gamma` 覆盖字典值。对多项式别名，非默认 `degree != 3` 覆盖字典 `degree`；对多项式别名和 sigmoid，非默认 `coef0 != 1` 覆盖字典 `coef0`。构造默认值不会覆盖对应字典值。 |
-| KernelRidge / KernelRidgeCV 使用卡方核 | 当前忽略构造 `gamma`，须用 `kernel_params={"gamma": value}`；否则使用函数默认值 `1.0`。 |
+| KernelRidge / KernelRidgeCV | 从 `kernel_params` 的副本或 `{}` 开始。对规范化后的 `rbf`、`gaussian`、`polynomial`、`poly`、`laplacian`、`sigmoid`、`chi2`、`chi-squared`，非 `None` 的构造 `gamma` 覆盖 `kernel_params={"gamma": value}`（`gamma=None` 时保留字典值或核默认值）。对多项式别名，非默认 `degree != 3` 覆盖字典 `degree`；对多项式别名和 sigmoid，非默认 `coef0 != 1` 覆盖字典 `coef0`。构造默认值不会覆盖对应字典值。 |
 | KernelRidge / KernelRidgeCV 使用可调用核 | 不自动传入构造 `gamma`、`degree` 和 `coef0`。自定义核参数须放入 `kernel_params`。 |
 | KernelPCA / Nystroem | 没有 `kernel_params` 参数。任何非 `None` 的 `gamma` 都会转发，包括卡方核和自定义核。精确匹配小写 `poly`/`polynomial` 时，转发 `degree` 和 `coef0`，包括默认值；精确匹配小写 `sigmoid` 时，转发 `coef0`。 |
 
@@ -319,7 +318,7 @@ $$
 
 这是指数化卡方核，不是加性卡方核。要求输入特征非负、二维形状匹配、gamma 有限且非负，违反时抛出 `ValueError`。默认 gamma 为 `1.0`，不是 `1/p`。
 
-NumPy 将零除零特征项视为零。CuPy/Torch 对每个分母使用 `1e-10` 下限，因此极小非负特征的结果可能不同，并使用 `(n,q,p)` 广播临时数组。不要把直方图特征中心化为负数。KernelRidge/CV 修改 gamma 时须通过 `kernel_params`，详见上文。
+NumPy 将零除零特征项视为零。CuPy/Torch 对每个分母使用 `1e-10` 下限，因此极小非负特征的结果可能不同，并使用 `(n,q,p)` 广播临时数组。不要把直方图特征中心化为负数。`KernelRidge` 与 `KernelRidgeCV` 同时支持构造 `gamma` 与 `kernel_params={"gamma": value}`（非 `None` 的构造 `gamma` 优先）。
 
 <a id="backend-and-execution-boundaries"></a>
 
@@ -368,7 +367,7 @@ NumPy 将零除零特征项视为零。CuPy/Torch 对每个分母使用 `1e-10` 
 
 这些估计器不提供系数级标准误、假设检验或置信区间，也没有严格/近似推断模式。Nystroem 是显式低秩核近似，不是精确估计器的静默回退。模型质量应通过预测分数、CV 损失、嵌入性质、近似诊断及应用相关验证评估。
 
-核岭回归可直接验证正则化线性系统，或与 scikit-learn 对照，但须对齐核、alpha、数据和**不加权平方和**目标。对角扰动后的解可能不同于原系统。CV 应检查各候选 MSE 有限，并确认最终重拟合采用选中的 alpha。Nystroem 对照应对齐节点、节点顺序和奇异值下限；KernelPCA 若涉及符号或基不唯一，应比较子空间。CPU 检查不能证明 GPU 精度或速度，须在实际使用的设备上验证。
+核岭回归可直接验证正则化线性系统，或与 scikit-learn 对照，但须对齐核、alpha、数据、`sample_weight` 和**按损失求和**目标。对角扰动后的解可能不同于原系统。CV 应检查各候选 MSE 有限，并确认最终重拟合采用选中的 alpha。Nystroem 对照应对齐节点、节点顺序和奇异值下限；KernelPCA 若涉及符号或基不唯一，应比较子空间。CPU 检查不能证明 GPU 精度或速度，须在实际使用的设备上验证。
 
 ## 复杂度
 
