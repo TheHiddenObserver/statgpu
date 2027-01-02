@@ -261,66 +261,11 @@ def _folds_are_complements(folds, n_samples: int) -> bool:
     return True
 
 
-def _array_identity_token(x: Any) -> Tuple[Any, ...]:
-    """Content-based hash token for array cache keys.
+def _array_identity_token(x: Any) -> Optional[Tuple[Any, ...]]:
+    """Full-content, device-aware hash token for array cache keys."""
+    from statgpu.backends._utils import _array_content_token
 
-    Uses sampled rows (via blake2b digest) to keep hashing fast for large
-    arrays while avoiding false cache hits from memory pointer reuse.
-    """
-    if x is None:
-        return ("none",)
-
-    import hashlib
-
-    def _hash_bytes(data: bytes) -> str:
-        return hashlib.blake2b(data, digest_size=16).hexdigest()
-
-    def _sample_and_hash(arr_np, n_sample=100):
-        """Hash a representative sample of rows for large arrays."""
-        n = arr_np.shape[0]
-        if n <= n_sample:
-            sample = arr_np
-        else:
-            idx = np.linspace(0, n - 1, n_sample, dtype=int)
-            sample = arr_np[idx]
-        return _hash_bytes(np.ascontiguousarray(sample).tobytes())
-
-    try:
-        import cupy as cp
-
-        if isinstance(x, cp.ndarray):
-            # Sample on GPU first, then transfer only sampled rows
-            n = x.shape[0]
-            if n <= 100:
-                arr_np = cp.asnumpy(x).astype(np.float64)
-            else:
-                idx = cp.linspace(0, n - 1, 100, dtype=cp.int64)
-                arr_np = cp.asnumpy(x[idx]).astype(np.float64)
-            h = _hash_bytes(np.ascontiguousarray(arr_np).tobytes())
-            return ("cupy", h, tuple(int(v) for v in x.shape), str(x.dtype))
-    except Exception:
-        pass
-
-    # Check for Torch tensors
-    try:
-        import torch
-
-        if isinstance(x, torch.Tensor):
-            # Sample on GPU first, then transfer only sampled rows
-            n = x.shape[0]
-            if n <= 100:
-                arr_np = x.detach().cpu().numpy().astype(np.float64)
-            else:
-                idx = torch.linspace(0, n - 1, 100, dtype=torch.long, device=x.device)
-                arr_np = x[idx].detach().cpu().numpy().astype(np.float64)
-            h = _hash_bytes(np.ascontiguousarray(arr_np).tobytes())
-            return ("torch", h, tuple(int(v) for v in x.shape), str(x.dtype))
-    except Exception:
-        pass
-
-    arr = np.asarray(x, dtype=np.float64)
-    h = _sample_and_hash(arr)
-    return ("numpy", h, tuple(int(v) for v in arr.shape), str(arr.dtype))
+    return _array_content_token(x)
 
 
 def _alphas_signature(alphas: np.ndarray) -> str:
@@ -355,12 +300,17 @@ def _make_lasso_cv_auto_cache_key(
     cv_method: str,
     cd_kkt_check_every: Optional[int],
     gpu_cv_mixed_precision: bool,
-) -> Tuple[Any, ...]:
+) -> Optional[Tuple[Any, ...]]:
+    tok_x = _array_identity_token(X)
+    tok_y = _array_identity_token(y)
+    tok_sw = _array_identity_token(sample_weight)
+    if tok_x is None or tok_y is None or tok_sw is None:
+        return None
     return (
-        "lasso_cv_auto_v1",
-        _array_identity_token(X),
-        _array_identity_token(y),
-        _array_identity_token(sample_weight),
+        "lasso_cv_auto_v2",
+        tok_x,
+        tok_y,
+        tok_sw,
         _alphas_signature(alpha_grid),
         _folds_signature(folds),
         bool(fit_intercept),

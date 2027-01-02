@@ -1,7 +1,7 @@
 # Fixed-X Knockoff Selection
 
 > Language: English  
-> Last updated: 2026-12-31  
+> Last updated: 2027-01-02  
 > This page: Fixed-X tutorial  
 > Switch: [Chinese](../../../cn/models/feature-selection/knockoff-fixed-x.md)
 
@@ -50,9 +50,10 @@ Other nuisance adjustments likewise need compatible projected geometry. The
 y=b1+Xβ+ε, with independent equal-variance errors ε∼N(0,σ²I).
 
 A compatible statistic and threshold rule are also required. The built-in
-construction generally needs full column rank and n≥2p, but those dimensions
-alone do not resolve its [centering limitation](#generated-fixed-x-centering-limitation).
-The example below instead supplies a pair whose geometry can be checked directly.
+intercept-orthogonal construction requires full column rank and `n≥2p+1`; see
+[automatic construction geometry](#generated-fixed-x-centering-limitation).
+The example below supplies a pair explicitly so its geometry can be checked
+directly step by step.
 
 ## From feature competition to a selection rule
 
@@ -63,15 +64,16 @@ absolute inner products with the centered response, not normalized correlation
 coefficients or p-values. A positive W_j favors the original feature; its
 magnitude depends on the input scale and sample size.
 
-The intended knockoff+ rule checks each distinct positive value of |W| as a
+The knockoff+ rule checks each distinct positive value of |W| as a
 candidate T. Count **all** features with W≤−T and **all** with W≥T, including
 every tie, and form (1+#{W≤−T})/max(1,#{W≥T}). Choose the smallest T whose
 ratio is at most the prespecified FDR target q, then select the original features with W≥T. If no candidate
 qualifies, select none. The extra 1 is the knockoff+ offset; offset-0 `knockoff`
-removes it and has a different modified-FDR target. This defines the rule whose
-current implementation limitations are discussed next; it does not resolve them.
+removes it and has a different modified-FDR target.
 
-## Before the first call: choose q and check threshold limitations
+<a id="before-the-first-call-choose-q-and-check-threshold-limitations"></a>
+
+## Before the first call: choose q and understand threshold behavior
 
 Choose the hypothesis family, q and statistic before examining discoveries.
 With p candidate features, knockoff+ has a minimum possible threshold ratio of 1/p: q=0.20 needs at least
@@ -85,12 +87,13 @@ threshold rules.
 
 <a id="tied-statistic-limitation"></a>
 
-Tied absolute statistics need particular care. The current implementation can
-count only part of a tied group before selecting the whole group. For
-W=[8,8,-8] and q=0.5, its reported ratio can be 0.5 although the full knockoff+
-ratio is (1+1)/2=1. Do not interpret such output as nominal FDR control. This
-also affects offset-0 `knockoff`; changing device, refitting or adding draws
-does not repair it. The example below has no tied absolute W values. See the
+Tied absolute statistics are evaluated over complete equal-`|W|` groups using
+strictly positive candidate thresholds (`|W| > 0`). For W=[8,8,-8] and q=0.5,
+the complete knockoff+ ratio is (1+1)/2=1, so no features are selected and
+selection is invariant to column permutations. Offset-0 `knockoff` likewise
+evaluates complete tie groups (`(0+1)/2=0.5`), and zero statistics (`W == 0`)
+are excluded from candidate thresholds and negative counts. The example below
+has untied positive and negative W values; see the
 [shared threshold explanation](knockoff.md#tied-statistic-limitation).
 
 <a id="centered-pair-example"></a>
@@ -252,39 +255,37 @@ successful fit with a fresh selector. See the
   faster profiles can change CV folds, candidate penalties, iteration budgets,
   tolerances, W and selected features.
 
-Seeded `lasso_coef_diff` calls can reuse stale statistics after in-place input
-changes or reuse of earlier arrays' memory. A new selector alone is not enough.
-For repeatable changed-data calls, use a fresh Python process. With supplied
-float64 NumPy X/y/Xk, fresh copies of all three also work if every previous
-input remains alive and unchanged. `random_state=None` disables seeded reuse
-but gives up seed-based repeatability. See the
-[complete Lasso warning and copy example](../../reference/feature-selection-api.md#repeated-lasso-statistic-calls).
+Seeded `lasso_coef_diff` uses content-keyed, thread-safe caching (hashing full
+array contents, shape, dtype, and device), so in-place input updates or
+recycled memory invalidate cached statistics automatically. `random_state=None`
+disables seeded cache reuse. See the
+[Lasso caching reference](../../reference/feature-selection-api.md#repeated-lasso-statistic-calls).
 
 <a id="generated-fixed-x-centering-limitation"></a>
+<a id="why-automatic-construction-needs-caution"></a>
 
-## Why automatic construction needs caution
+## How automatic construction handles intercept centering
 
-Automatic fixed-X construction centers X but can generate Xk with nonzero
-column means. `corr_diff`, `ols_coef_diff`, and native non-knockpy Lasso
-statistics center y. Equality of raw Gram matrices can therefore disappear
-after P=I−11ᵀ/n: XᵀPX and XkᵀPXk can differ. This breaks the usual null
-score-pair exchangeability argument independently of threshold ties, including
-with full rank and n>2p. Increasing n alone does not repair it.
+Automatic fixed-X construction standardizes X to zero column mean and unit L2
+column norm, then orthogonalizes the knockoff complement against **both** X and
+the constant intercept direction. Generated Xk therefore has zero column mean,
+and `corr_diff`, `ols_coef_diff`, and Lasso statistics preserve the Gram
+equalities after response centering P=I−11ᵀ/n (`XᵀPX = XkᵀPXk` and
+`XᵀPXk = Σ − S`).
 
-The input X=[−1,1]ᵀ has Gram 2. After standardization, the working design is
-X_work=[−1,1]ᵀ/√2. Construction
-seed 7 gives a knockoff approximately [0.707,0.707]ᵀ. The unprojected working
-Grams both equal 1, but the projected Grams are 1 and 0. Correlation difference
-then favors X for either sign of any nonconstant centered response. This shows
-lost null sign symmetry, not measured FDR exceedance: one-feature knockoff+
-selects nothing.
+Reserving the intercept direction requires `n≥2p+1` and full column rank. For
+example, the input X=[−1,1]ᵀ has Gram 2; after standardization, the working
+design is X_work=[−1,1]ᵀ/√2. Because `n=2 < 2p+1=3`, there is no nonzero
+direction orthogonal to both the constant vector and X_work, so automatic
+construction raises `ValueError` rather than emitting an uncentered knockoff.
 
-A valid centered supplied pair can avoid this geometry defect. Check all
-matched-pair conditions after the intercept/nuisance projection. Simply
-post-centering a generated Xk can destroy its required Gram relationships.
-The [QR example](#centered-pair-example) is a special simulation with n≥2p+1,
-not a replacement for observed X or a general arbitrary-X repair. Shape checks,
-valid raw Grams and an absence of ties do not by themselves establish FDR control.
+When supplying an external Xk instead, check all matched-pair conditions after
+the intercept/nuisance projection. Simply post-centering an arbitrary Xk can
+destroy its required Gram relationships. The [QR example](#centered-pair-example)
+is a controlled simulation with n≥2p+1, not a replacement for observed X. Shape
+checks, valid projected Grams, and complete tie handling are necessary
+ingredients, while the Gaussian linear response assumptions still remain the
+caller's responsibility.
 
 ## Optional GPU versions of the same example
 

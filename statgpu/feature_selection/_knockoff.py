@@ -301,8 +301,7 @@ def fixed_x_knockoff_filter(
     Xk : array-like of shape (n_samples, n_features), optional
         Supplied knockoff matrix; bypasses construction. The caller must ensure
         matched-design validity after any intercept/nuisance projection, not
-        merely the same shape or raw Gram matrix as X. Centered valid pairs
-        avoid the automatic construction centering issue below.
+        merely the same shape or raw Gram matrix as X.
     compat_mode : {'statgpu', 'knockpy'}, default='statgpu'
         Construction/statistic conventions; does not certify package parity.
     lasso_cv_impl : {'auto', 'statgpu', 'sklearn'}, default='auto'
@@ -325,15 +324,15 @@ def fixed_x_knockoff_filter(
     with independent homoskedastic normal errors, plus valid matched-design
     geometry and statistics. It is not guaranteed for arbitrary finite y.
 
-    Automatic construction centers X but can generate noncentered Xk. The
-    correlation, OLS and native non-knockpy Lasso statistics center y, so equal
-    raw Grams can become unequal after the intercept projection. The usual
-    null score-pair exchangeability can fail even without threshold ties and
-    with n>2p. Increasing n alone does not fix this. A valid centered supplied
-    pair avoids this geometry defect; the documented orthogonal QR example
-    needs n>=2p+1 and is not a general repair for arbitrary X. Separately, tied
-    absolute statistics can give incorrect threshold counts. Do not infer
-    nominal FDR control merely from valid dimensions or absence of ties.
+    Automatic construction centers X to unit L2 column norm and orthogonalizes
+    the knockoff complement against both X and the constant intercept
+    direction, requiring ``n_samples >= 2 * n_features + 1`` and full column
+    rank. Generated knockoffs therefore have zero column mean and preserve
+    Gram identities under response centering ``P = I - 1 1^T / n``. Knockoff
+    thresholds are evaluated over complete equal-``|W|`` tie groups using
+    strictly positive candidate thresholds, with ``q_trajectory`` reporting
+    actual selection counts ``count(W >= t)`` and reporting-only ``fdr_hat``
+    clipping at 1.0.
 
     Model-X instead relies on feature-pair exchangeability and conditional
     independence from y given X, allowing arbitrary response relationships;
@@ -345,13 +344,10 @@ def fixed_x_knockoff_filter(
     GPU index. For Torch CPU statistics, use ``corr_diff`` or ``ols_coef_diff``
     when appropriate; for CPU Lasso, use NumPy inputs with ``backend='numpy'``.
 
-    Seeded ``lasso_coef_diff`` calls can reuse stale statistics if X, y, or Xk
-    changes in place or previous array memory is reused. A new selector does not
-    isolate this cache. Use a fresh Python process for each changed-data call,
-    or, with supplied float64 NumPy X/y/Xk, fresh copies while retaining every old
-    input unchanged. ``random_state=None`` disables seeded reuse but does not
-    provide seed-based repeatability. The feature-selection API reference gives
-    a complete safe-copy example and statistical limitations.
+    Seeded ``lasso_coef_diff`` caching is content-keyed (hashing full array
+    contents, shape, dtype, and device) and thread-safe, so in-place mutations
+    of X, y, or Xk or recycled memory allocations invalidate stale entries
+    automatically. ``random_state=None`` disables seeded statistic reuse.
     """
     q_f = _validate_q(q)
     check_finite(X, name="X")
@@ -477,8 +473,9 @@ def model_x_knockoff_filter(
     equality guarantee, or a guarantee of empirical FDR control. In native
     Torch/CuPy construction, random_state=None uses seed 0 for each draw,
     repeating the construction noise. Use an integer for separately seeded
-    draws. NumPy construction with None remains unseeded. Check statistic repeatability
-    separately, especially for the Lasso cache limitation below.
+    draws. NumPy construction with None remains unseeded. Seeded
+    ``lasso_coef_diff`` uses content-keyed caching so in-place input changes
+    invalidate stale statistics automatically.
 
     Sampler dispatch is used only with compat_mode='knockpy' and no Xk;
     elsewhere the sampler controls are ignored, not executed.
@@ -488,10 +485,6 @@ def model_x_knockoff_filter(
     including for CPU inputs or supplied Xk, and does not guarantee the input
     GPU index. For Torch CPU statistics, use corr_diff or ols_coef_diff when
     appropriate; for CPU Lasso, use NumPy inputs with backend='numpy'.
-
-    Seeded ``lasso_coef_diff`` has the same input-mutation/cache limitation as
-    ``fixed_x_knockoff_filter``. Isolate changed-data calls in fresh Python
-    processes; a new selector alone does not isolate cached statistics.
     """
     q_f = _validate_q(q)
     check_finite(X, name="X")
@@ -812,9 +805,9 @@ def knockoff_filter(
     NaN), booleans, or out-of-range values raise ``ValueError`` before knockoff
     construction or statistic computation under either threshold rule.
 
-    Seeded ``lasso_coef_diff`` can reuse stale statistics after input mutation
-    or memory reuse. See ``fixed_x_knockoff_filter`` and the feature-selection
-    API reference for process-isolation and retained-input-copy workarounds.
+    Seeded ``lasso_coef_diff`` caching is content-keyed and thread-safe,
+    automatically invalidating cached statistics when X, y, or Xk values
+    change.
 
     With compat_mode='statgpu' and Xk=None, native model-X construction uses
     X.device for its local random generator and random matrix, as fixed-X
@@ -825,8 +818,8 @@ def knockoff_filter(
     Torch RNG. Construction repeatability is scoped to the same backend,
     dtype, device and software environment, not cross-backend or cross-GPU
     equality or empirical FDR control. See model_x_knockoff_filter for
-    random_state=None behavior, statistical requirements and the separate
-    Lasso cache limitation.
+    random_state=None behavior, statistical requirements and content-keyed
+    Lasso caching.
 
     This device preservation is for construction: Torch method='lasso_coef_diff'
     tuning/fitting still requests CUDA, even for CPU inputs or supplied Xk,
@@ -914,9 +907,9 @@ class KnockoffSelector(_KnockoffSelectorContract):
     construction or statistic computation under either threshold rule.
 
     ``fit`` returns self; inspect ``result_`` and ``selected_features_``.
-    Seeded ``lasso_coef_diff`` can reuse stale statistics across new instances
-    after input mutation or memory reuse. See ``fixed_x_knockoff_filter`` and
-    the feature-selection API reference for safe repeated-call workflows.
+    Seeded ``lasso_coef_diff`` caching is content-keyed and thread-safe, so
+    in-place input changes invalidate cached statistics across selectors and
+    direct filter calls.
 
     With compat_mode='statgpu' and Xk=None, native model-X construction uses
     X.device for its local random generator and random matrix, as fixed-X
@@ -927,8 +920,8 @@ class KnockoffSelector(_KnockoffSelectorContract):
     Torch RNG. Construction repeatability is scoped to the same backend,
     dtype, device and software environment, not cross-backend or cross-GPU
     equality or empirical FDR control. See model_x_knockoff_filter for
-    random_state=None behavior, statistical requirements and the separate
-    Lasso cache limitation.
+    random_state=None behavior, statistical requirements and content-keyed
+    Lasso caching.
 
     This device preservation is for construction: Torch method='lasso_coef_diff'
     tuning/fitting still requests CUDA, even for CPU inputs or supplied Xk,
@@ -1091,8 +1084,8 @@ class FixedXKnockoffSelector(_KnockoffSelectorContract):
     construction or statistic computation under either threshold rule.
 
     ``fit`` returns self; inspect ``result_`` and ``selected_features_``.
-    A fresh selector does not prevent seeded ``lasso_coef_diff`` cache reuse
-    after input mutation. See ``fixed_x_knockoff_filter`` for safe repeated calls.
+    Seeded ``lasso_coef_diff`` caching is content-keyed and thread-safe, so
+    in-place input mutations invalidate cached statistics automatically.
     Torch ``method='lasso_coef_diff'`` tuning/fitting requests CUDA even for CPU
     inputs or supplied Xk; construction's input-device behavior does not extend
     to that statistic. For Torch CPU statistics use ``corr_diff`` or

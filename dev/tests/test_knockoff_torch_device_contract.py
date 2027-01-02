@@ -293,12 +293,13 @@ def test_installed_modelx_help_describes_input_device_and_local_seed(consumer):
                          "CUDA", "GPU index", "X/y/Xk", "same device",
                          "externally validated", "random_state", "global Torch RNG",
                          "backend", "dtype", "software environment", "cross-GPU",
-                         "empirical FDR", "Lasso cache limitation", "tuning/fitting",
+                         "empirical FDR", "content-keyed", "tuning/fitting",
                          "requests CUDA", "CPU Lasso", "corr_diff", "ols_coef_diff"):
             assert required in text
         for obsolete in ("currently ignores random_state",
                          "repeated seeded calls can differ",
-                         "Native generated model-X has a different device limitation"):
+                         "Native generated model-X has a different device limitation",
+                         "reuse stale statistics"):
             assert obsolete not in text
         assert "fixed-x" in text.lower()
 
@@ -329,18 +330,19 @@ def test_bilingual_docs_describe_device_seed_scope_and_valid_external_pairs(lang
             for required in ("GPU index",
                              "externally validated", "exchangeability", "conditional independence",
                              "global Torch RNG", "cross-backend", "cross-GPU", "empirical FDR",
-                             "seed 0", "same construction noise", "Lasso cache limitation"):
+                             "seed 0", "same construction noise", "content-keyed"):
                 assert required in text
             for obsolete in ("currently ignores random_state", "currently use the global",
-                             "currently draws from the global", "seed limitation below"):
+                             "currently draws from the global", "seed limitation below",
+                             "reuse stale statistics"):
                 assert obsolete not in text
         else:
             assert "可重复" in text and "不推进" in text
             for required in ("GPU 编号", "外部验证",
                              "交换性", "条件独立性", "全局 Torch", "跨后端", "跨 GPU",
-                             "实际 FDR", "种子 0", "相同的构造噪声", "Lasso 缓存限制"):
+                             "实际 FDR", "种子 0", "相同的构造噪声", "按内容键值"):
                 assert required in text
-            for obsolete in ("种子限制", "当前不会使用它"):
+            for obsolete in ("种子限制", "当前不会使用它", "沿用过期统计量"):
                 assert obsolete not in text
     assert "X.device" in reference
     assert "torch-lasso-device-routing" in model

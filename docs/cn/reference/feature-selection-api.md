@@ -1,7 +1,7 @@
 # 特征选择 API 参考
 
 > 语言：中文  
-> 最后更新：2026-12-31  
+> 最后更新：2027-01-02  
 > 切换：[English](../../en/reference/feature-selection-api.md)
 
 本页覆盖 `statgpu.feature_selection` 的八个导出：`StepwiseSelector`、`stepwise_selection`、`KnockoffResult`、`knockoff_filter`、`fixed_x_knockoff_filter`、`model_x_knockoff_filter`、`KnockoffSelector`、`FixedXKnockoffSelector`。除 `KnockoffResult` 外均有顶层 `statgpu` 别名。这些选择器不继承 BaseEstimator 的 p 值/bootstrap 辅助方法。
@@ -100,7 +100,7 @@ NumPy CPU 构造则使用 NumPy X/y 与 `backend="numpy"`。提供经过外部�
 model-X Xk 可跳过随机构造。必须验证特征对的交换性以及给定 X 后与 y 的
 条件独立性，不能只检查形状或设备兼容。使用 `compat_mode="statgpu"`；
 Lasso 统计量还应显式设 `lasso_cv_impl="statgpu"`，避免请求兼容模式的 CPU
-路径。统计、阈值与 Lasso 缓存限制仍然适用；fixed-X 另有匹配设计假设。
+路径。统计假设仍然适用；fixed-X 另有匹配设计假设。
 
 <a id="torch-lasso-device-routing"></a>
 
@@ -115,7 +115,7 @@ Lasso 统计量还应显式设 `lasso_cv_impl="statgpu"`，避免请求兼容模
 
 若所选统计量适合分析问题，原生 Torch CPU 计算可使用 `corr_diff` 或
 `ols_coef_diff`。CPU Lasso 则应使用 NumPy X/y 及外部 Xk（如有），并设置
-`backend="numpy"`。这一统计量的设备限制与下文的 Lasso 缓存限制不同，
+`backend="numpy"`。这一统计量的设备限制与下文的按内容键值 Lasso 缓存机制不同，
 也不改变构造阶段的设备与种子行为。
 
 ### Torch model-X 构造的种子与可重复性
@@ -129,34 +129,23 @@ Lasso 统计量还应显式设 `lasso_cv_impl="statgpu"`，避免请求兼容模
 原生 Torch/CuPy 构造在 `random_state=None` 时每次抽样使用种子 0，因而
 多次抽样使用相同的构造噪声；若要可重复且分别设定种子的多次抽样，应指定
 整数种子。NumPy 构造在 `None` 时
-仍不固定种子。有效外部 `Xk` 可跳过构造，但统计量的可重复性仍需单独检查，
-尤其是下文的 Lasso 缓存限制。
+仍不固定种子。有效外部 `Xk` 可跳过构造；设种子的 Lasso 统计量采用下文所述的
+按内容键值缓存。
 详见[可重复性说明](../models/feature-selection/knockoff-model-x.md#reproducibility-of-generated-torch-model-x)。
 
 <a id="repeated-lasso-statistic-calls"></a>
 
 ### 重复计算 Lasso 统计量
 
-指定整数种子的 `method="lasso_coef_diff"` 调用，在原地修改 X、y 或 Xk 后可能
-返回旧统计量：统计量缓存及原生 Lasso 调参依据输入的内存标识复用结果，而不是
-当前数值。复用会跨越函数调用和选择器实例。数组内存被回收后再次使用也有相同
-风险；仅新建选择器或删除旧数组都不能可靠解决。
+指定整数种子的 `method="lasso_coef_diff"` 调用与内部 Lasso CV 调参均采用
+按内容键值（分块 BLAKE2b 摘要、形状、dtype、设备与实际生效求解器配置）的
+线程安全缓存，不再以原始内存地址作为键。原地修改 `X`、`y` 或 `Xk`、非连续视图
+以及内存地址复用都会自动失效旧缓存，覆盖函数调用与选择器实例；超大、掩码或
+对象数组会自动旁路缓存。
 
-需要对变化后的数据进行确定性分析时，应每次使用新的 Python 进程。对于**外部
-提供且均为 float64 NumPy 数组的 X/y/Xk**，也可为三个输入都创建新副本，
-同时保留全部旧输入且不修改它们。
-下面的小例子显式保存这些副本；中心化且相互正交的 X/Xk 满足 fixed-X 的 Gram
-矩阵约束，包括中心化投影后的约束。这个特殊正交设计要求 n≥2p+1，
-不是任意 X 的通用修复；响应、统计量和阈值假设仍须满足。
-大规模分析时，保留旧数组可能消耗较多内存。内部生成 knockoff 时，
-调用者不保留临时构造数组，因此应优先采用独立进程。
-
-这个缓存示例检查最大的 W 对应哪一列，不用于说明发现保证：无噪声响应用于
-展示输入变化，而且 p=4、默认 q=0.1 时 knockoff+ 不可能有发现。
-具有高斯响应的完整选择流程见[中心化配对入门示例](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example)。
-
-请在新的 Python 进程中开始执行下面的代码块。在旧 notebook 会话中重新运行
-代码，并不会自动保留之前每次运行的输入引用；若旧数组已释放，应先重启进程。
+下面的小例子在同一组中心化正交 QR 设计（`n≥2p+1`）上使用显式快照对比两次响应，
+检查最大的 W 对应哪一列，不用于说明发现保证（p=4、默认 q=0.1 时 knockoff+ 不可能
+有发现）。具有高斯响应的完整选择流程见[中心化配对入门示例](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example)。
 
 <!-- api-example: knockoff-fresh-inputs -->
 ```python
@@ -214,26 +203,26 @@ assert np.argmax(results[1].W) == 1
 | `W` | `(p,)` NumPy `float64` 特征统计量，即使数值计算使用 GPU；较大正数更支持原始特征。 |
 | `threshold` | 选择阈值；无合格阈值时可能为无穷大。 |
 | `q`、`estimated_fdr` | 请求目标和阈值规则估计量，不是无法直接得知的实际误发现比例。 |
-| `q_trajectory` | 按稳定排序后的每个秩记录字典，键为 `rank`、`threshold`、`fdr_hat`、`n_selected`。`fdr_hat` 上限截为 1，`n_selected` 为正统计量前缀计数且下限为 1；绝对统计量并列时，这些秩诊断不能证明最终整个选择集满足阈值规则。 |
+| `q_trajectory` | 按降序为每个不同的正 `|W|` 并列组记录一项字典，键为 `rank`、`threshold`、`fdr_hat`（报告上限截断为 1.0，合格性判定使用未截断比值）与 `n_selected`（精确的 `count(W >= threshold)`，不下限钳制为 1）。 |
 | `knockoff_type`、`method`、`fdr_control`、`random_state`、`backend` | 方法与配置标签。 |
 | `metadata` | 数据维数、knockoff 来源、抽样次数等构造/统计量细节；兼容路径应检查实际执行信息。 |
 | `to_dict()` | 返回全部字段的字典，把 W/索引转为列表，不重新拟合。 |
 
 ## 统计与后端边界
 
-理论 knockoff+ 阈值必须在每个不同的绝对统计量阈值处统计**全部**特征。当前并列 |W| 处理可能使用部分前缀计数，低估阈值处的估计 FDR，随后却选入整个并列组。W=[8,8,-8]、q=0.5 时，可能选择 [0,1] 并报告 estimated_fdr=0.5，而理论完整计数比为 1。此类并列阈值输出不能据此声称名义 FDR 控制，详见[入门页警告](../models/feature-selection/knockoff.md#统计量并列时的限制)。
+Knockoff 阈值在每个不同的正 `|W|` 完整并列组处统计**全部**特征，仅使用严格正值
+候选阈值。对于 `W=[8,8,-8]`、`q=0.5`，完整 knockoff+ 比值为 `(1+1)/2=1`，无论列顺序
+如何均不选择任何特征；偏移量为 0 的 `knockoff` 同样按完整并列组计数，详见
+[阈值说明](../models/feature-selection/knockoff.md#统计量并列时的限制)。
 
-
-
-自动 fixed-X 构造通常要求 n≥2p 且列满秩，但只保证 X 中心化，不保证 Xk 中心化。
-统计量中心化响应后，两者投影 Gram 可能不同，破坏通常的零假设得分对可交换性。
-即使无阈值并列且 n>2p 也有此问题，单纯增加 n 不能修复。
-不能因原始 Gram 有效或没有并列就声称名义 FDR 控制，详见
-[中心化限制](../models/feature-selection/knockoff-fixed-x.md#generated-fixed-x-centering-limitation)。
+自动 fixed-X 构造将 `X` 中心化并归一化为单位 L2 列范数，同时使 knockoff 正交补
+同时正交于 `X` 与常数截距方向，要求 `n≥2p+1` 且列满秩。由此生成的 `Xk` 列均值为零，
+并在 `P = I - 1 1^T / n` 投影下保持原始与投影 Gram 等式，详见
+[中心化说明](../models/feature-selection/knockoff-fixed-x.md#generated-fixed-x-centering-limitation)。
 
 外部 Xk 绕过构造，必须检查截距/干扰变量投影后的完整配对约束，不能只检查形状和秩。
-[中心化配对入门示例](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example)以 n≥2p+1 构造特殊正交设计，可避开这一几何问题，
-但不是任意 X 的通用修复。其他统计、阈值和缓存限制仍然适用。
+[中心化配对入门示例](../models/feature-selection/knockoff-fixed-x.md#centered-pair-example)以 n≥2p+1 演示受控正交设计，
+不能替代任意观测 X；统计模型假设仍需满足。
 
 fixed-X 有限样本解释要求高斯线性响应及独立同方差正态误差；Model-X 则要求
 特征配对可交换性、给定 X 后与 y 条件独立，同时允许任意响应关系。
